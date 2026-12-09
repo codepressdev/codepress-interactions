@@ -4,7 +4,7 @@ See your UI as data, and let your own coding agent fix what's wrong with it.
 
 A small browser SDK records each screen your app shows as element boxes (positions, sizes, roles, flags, never text), what followed each click, and performance signals. It runs UI checks over that data in idle time: overlapping elements, content spilling out of its box, clipped text, controls out of reach, small tap targets, dead clicks, rage clicks, stuck busy states and more. Each finding is a pointer with measured evidence, not a verdict. You send the data wherever you want: to a file on disk, your own backend, or a test assertion. The same checks run in Node and in Playwright, so a fix can be proven with a test.
 
-Nothing here needs a CodePress account or service. Apache-2.0.
+Built by [CodePress](https://codepress.dev). Nothing here needs a CodePress account or service. Apache-2.0.
 
 | Package | |
 | --- | --- |
