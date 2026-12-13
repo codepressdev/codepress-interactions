@@ -2,7 +2,17 @@ import { ClickEffects } from "./click-effects";
 import { checkEvents, checkSnapshot, effectFindings, focusIndicatorFindings, sortFindings } from "./detect/index";
 import { EffectContracts } from "./effect-contract";
 import type { TimelineEvent } from "./detect/timeline";
-import { resolveOptions, toFindingData, type CheckName, type Finding } from "./detect/types";
+import { experienceEventFindings } from "./detect/experience";
+import {
+  CHECK_NAMES,
+  EXPERIENCE_EVENT_CHECKS,
+  resolveOptions,
+  toFindingData,
+  type CheckName,
+  type Finding,
+} from "./detect/types";
+import { ContinuityStore, type ExitReason } from "./continuity";
+import { DirtyTracker, visualKey } from "./experience";
 import type { SnapshotBody } from "./format";
 import { HoverEffects } from "./hover-effects";
 import { MotionTracker, type RecentMotion } from "./motion";
@@ -22,6 +32,7 @@ import {
   type SnapshotSummary,
 } from "./snapshot";
 import { SnapshotTriggers } from "./triggers";
+import { TransitionEffects } from "./transitions";
 import type {
   Batch,
   ClickSettledData,
@@ -34,6 +45,8 @@ import type {
   LegacyData,
   SnapshotEventData,
   SnapshotTrigger,
+  TransitionSettledData,
+  TransitionTrigger,
 } from "./types";
 import {
   VERSION,
@@ -141,6 +154,19 @@ export class Runtime {
   private hovers?: HoverEffects;
   private motion?: MotionTracker;
   private triggers?: SnapshotTriggers;
+  private transitions?: TransitionEffects;
+  private dirty?: DirtyTracker;
+  private store?: ContinuityStore;
+  /** The route and path last seen, and when they changed (performance.now): a route transition's from_route and elapsed_ms. */
+  private lastRoute: string | null = null;
+  private lastPath = "";
+  private routeChangedAt = 0;
+  /** When the tab was last hidden (performance.now); null while visible. */
+  private hiddenAt: number | null = null;
+  /** `codepress:prepare-restart` was dispatched: later exits keep the restart reason. */
+  private restarting = false;
+  /** The last click's control and when (performance.now): what a route change or exit is about. */
+  private lastClick: { controlId: string; at: number } | null = null;
   private reportedSignals = false;
   // Snapshots
   private snapshotsEnabled: boolean;
@@ -256,6 +282,7 @@ export class Runtime {
             ...(this.snapshotsEnabled ? ["snapshot"] : []),
             "click_effects",
             ...(this.hovers ? ["hover_effects"] : []),
+            ...(this.transitions ? ["transitions"] : []),
             "performance",
             "motion",
           ]
@@ -387,6 +414,7 @@ export class Runtime {
         this.removals.push(() => clearTimeout(timer));
       }
     }
+    this.startExperience();
     this.clicks = new ClickEffects({
       root: this.root,
       settleMs: numberOption(this.options.clickSettleMs, 500, 60000),
@@ -398,9 +426,12 @@ export class Runtime {
         this.snapshotsEnabled
           ? this.requestSnapshot("click").then((summary) => summary?.sha256 ?? null)
           : Promise.resolve(null),
-      emit: (id, data: ClickSettledData) =>
-        this.record("ui.click.settled", id, data, "inferred"),
+      emit: (id, data: ClickSettledData, requestMaxMs) => {
+        this.record("ui.click.settled", id, data, "inferred");
+        this.experienceFindings("ui.click.settled", data, id, requestMaxMs, data.after_sha256);
+      },
       effects: this.effects,
+      dirty: this.dirty,
     });
     this.clicks.start();
     this.removals.push(() => this.clicks?.stop());
@@ -501,7 +532,10 @@ export class Runtime {
           ? { target_key: this.targetKey(target, forwarded && label ? label : clicked) }
           : {}),
       });
-      if (event.type === "click") this.clicks?.begin(id, controlId, target, event);
+      if (event.type === "click") {
+        this.lastClick = { controlId, at: performance.now() };
+        this.clicks?.begin(id, controlId, target, event);
+      }
       if (forwarded && fieldControl) {
         // Skip the click the browser is about to forward to the field.
         const field = forwarded;
@@ -520,8 +554,10 @@ export class Runtime {
     listen(window, "popstate", navigation);
     listen(window, "hashchange", () => this.onRoute());
     listen(window, "pagehide", (event) => {
+      this.writeExit("pagehide");
       this.clicks?.pageHidden();
       this.hovers?.pageHidden();
+      this.transitions?.pageHidden();
       this.recordPerf();
       // A page kept in the back-forward cache comes back: its findings still
       // wait for a viewport. Only a page that is really going away sends them as they are.
@@ -530,9 +566,20 @@ export class Runtime {
     });
     listen(document, "visibilitychange", () => {
       if (document.visibilityState === "hidden") {
+        this.hiddenAt = performance.now();
+        this.writeExit("hidden");
         this.clicks?.pageHidden();
         this.hovers?.pageHidden();
-      }
+        this.transitions?.pageHidden();
+      } else this.resumed();
+    });
+    listen(window, "pageshow", (event) => {
+      if ((event as PageTransitionEvent).persisted) this.resumed();
+    });
+    listen(window, "beforeunload", () => this.writeExit("beforeunload"));
+    listen(window, "codepress:prepare-restart", () => {
+      this.restarting = true;
+      this.writeExit("restart");
     });
     this.startMutationEvidence();
     this.wrappedFetch = (input, init) => this.instrumentFetch(input, init, this.context);
@@ -578,6 +625,165 @@ export class Runtime {
   private onRoute(): void {
     this.clicks?.routeChanged();
     this.triggers?.routeChanged();
+    const route = this.route();
+    const path = location.pathname;
+    if (route === this.lastRoute && path === this.lastPath) return;
+    const from = this.lastRoute;
+    const at = performance.now();
+    const elapsed = at - this.routeChangedAt;
+    this.lastRoute = route;
+    this.lastPath = path;
+    this.routeChangedAt = at;
+    this.transitions?.begin("route", { fromRoute: from, controlId: this.recentClick(), elapsedMs: elapsed });
+  }
+
+  /** The control clicked within the last `withinMs` (1 s by default), if any. */
+  private recentClick(withinMs = 1000): string | null {
+    return this.lastClick && performance.now() - this.lastClick.at <= withinMs ? this.lastClick.controlId : null;
+  }
+
+  // ---- Experience (1.6.0) ------------------------------------------------
+
+  /** Dirty fields, the continuity record, transition follow-through and the first load's continuity check. */
+  private startExperience(): void {
+    const store = (this.store = new ContinuityStore());
+    const dirty = (this.dirty = new DirtyTracker({
+      root: this.root,
+      changed: (field, isDirty) => {
+        const controlId = this.controlId(field);
+        if (isDirty) store.upsert(this.route(), controlId);
+        else store.remove(this.route(), controlId);
+      },
+    }));
+    dirty.start();
+    this.removals.push(() => dirty.stop());
+    this.lastRoute = this.route();
+    this.lastPath = location.pathname;
+    this.routeChangedAt = performance.now();
+    const transitions = (this.transitions = new TransitionEffects({
+      root: this.root,
+      settleMs: numberOption(this.options.transitionSettleMs, 500, 60000),
+      timeoutMs: numberOption(this.options.clickTimeoutMs, 10000, 120000),
+      perf: this.perf,
+      route: () => this.route(),
+      currentHash: () => this.currentHash,
+      controlId: (element) => this.controlId(element),
+      dirty,
+      store,
+      snapshotAfter: (trigger) =>
+        this.snapshotsEnabled
+          ? this.requestSnapshot(SNAPSHOT_TRIGGER[trigger]).then((summary) => summary?.sha256 ?? null)
+          : Promise.resolve(null),
+      emit: (id, data, requestMaxMs) => {
+        this.record("ui.transition.settled", id, data, "inferred");
+        this.experienceFindings("ui.transition.settled", data, id, requestMaxMs, data.after_snapshot_hash);
+      },
+    }));
+    transitions.start();
+    this.removals.push(() => transitions.stop());
+    // The visual viewport alone (a keyboard, pinch zoom): a window resize keeps the key.
+    try {
+      const vv = window.visualViewport;
+      if (vv) {
+        let last = visualKey();
+        const onVisual = () => {
+          try {
+            const key = visualKey();
+            if (key === last) return;
+            last = key;
+            if (document.visibilityState === "hidden") return;
+            if (transitions.openTrigger()) transitions.nudge();
+            else
+              transitions.begin("visual_viewport", {
+                fromRoute: this.route(),
+                elapsedMs: performance.now() - this.routeChangedAt,
+              });
+          } catch {
+            /* Never affect the page. */
+          }
+        };
+        vv.addEventListener("resize", onVisual);
+        vv.addEventListener("scroll", onVisual);
+        this.removals.push(
+          () => vv.removeEventListener("resize", onVisual),
+          () => vv.removeEventListener("scroll", onVisual),
+        );
+      }
+    } catch {
+      /* No visual viewport. */
+    }
+    // The first load: did the user's context survive a reload, a restart, or a return to a route with unsent input?
+    const exit = store.takeExit();
+    const envelope = exit.envelope;
+    let trigger: TransitionTrigger | null = null;
+    if (envelope?.exitReason === "restart") trigger = "restart";
+    else if (navigationType() === "reload" || (document as Document & { wasDiscarded?: boolean }).wasDiscarded === true)
+      trigger = "reload";
+    else if (store.anchorsFor(this.lastRoute).length) trigger = "route";
+    if (trigger)
+      transitions.begin(trigger, {
+        fromRoute: envelope?.routeTemplate ?? null,
+        controlId: envelope?.triggerControlId ?? null,
+        elapsedMs: envelope ? Date.now() - envelope.savedAt : null,
+        exit: trigger === "route" ? undefined : exit,
+      });
+  }
+
+  /** Records where the page is as it goes away, for the next load's continuity check. */
+  private writeExit(reason: ExitReason): void {
+    try {
+      this.store?.writeExit(
+        {
+          routeTemplate: this.route(),
+          path: location.pathname,
+          exitReason: this.restarting ? "restart" : reason,
+          triggerControlId: this.recentClick(2000),
+        },
+        true,
+      );
+    } catch {
+      /* Never affect the page. */
+    }
+  }
+
+  /** The tab is showing again (or came back from the back-forward cache) without having unloaded. */
+  private resumed(): void {
+    this.store?.clearExit();
+    this.restarting = false;
+    const hiddenAt = this.hiddenAt;
+    this.hiddenAt = null;
+    // A blink (under a second) is not a return.
+    if (hiddenAt === null || performance.now() - hiddenAt < 1000) return;
+    this.transitions?.begin("visibility", { fromRoute: this.route(), elapsedMs: performance.now() - hiddenAt });
+  }
+
+  /** The experience checks for a settled click or transition, with what only the page knows (the slowest request). */
+  private experienceFindings(
+    type: "ui.click.settled" | "ui.transition.settled",
+    data: ClickSettledData | TransitionSettledData,
+    interactionId: string,
+    requestMaxMs: number,
+    sha256: string | null,
+  ): void {
+    if (!this.findingsEnabled || !this.active) return;
+    try {
+      const findings = experienceEventFindings(
+        type,
+        data as unknown as Record<string, unknown>,
+        {
+          route: data.route_template,
+          width: window.innerWidth,
+          height: window.innerHeight,
+          sha256: sha256 ?? this.currentHash,
+        },
+        resolveOptions(this.options.detect),
+        interactionId,
+        requestMaxMs,
+      );
+      this.emitFindings(sortFindings(findings));
+    } catch {
+      /* A check failing must never affect capture. */
+    }
   }
 
   private startMutationEvidence(): void {
@@ -840,9 +1046,11 @@ export class Runtime {
   private requestDone(): (failed: boolean) => void {
     const click = this.clicks?.requestStarted();
     const effect = this.effects?.requestStarted();
+    const transition = this.transitions?.requestStarted();
     return (failed) => {
       click?.(failed);
       effect?.();
+      transition?.(failed);
     };
   }
 
@@ -927,12 +1135,18 @@ export class Runtime {
     if (!this.findingsEnabled || !this.active || !this.timeline.length) return;
     try {
       this.emitFindings(
-        checkEvents(this.timeline, { ...this.options.detect, now: Date.now() }),
+        // The experience checks run as each click or transition settles, with what only the page knows.
+        checkEvents(this.timeline, { ...this.options.detect, checks: this.timelineChecks(), now: Date.now() }),
         !final && this.snapshotsEnabled,
       );
     } catch {
       /* A check failing must never affect capture. */
     }
+  }
+
+  private timelineChecks(): CheckName[] {
+    const chosen = this.options.detect?.checks;
+    return (Array.isArray(chosen) ? chosen : CHECK_NAMES).filter((name) => !EXPERIENCE_EVENT_CHECKS.includes(name));
   }
 
   private scheduleTimelineChecks(): void {
@@ -1086,6 +1300,7 @@ export class Runtime {
       shouldAbort: () => !this.active || document.visibilityState === "hidden",
       theme: typeof this.options.theme === "function" ? this.options.theme : undefined,
       testId: this.testIdFilter,
+      dirty: this.dirty ? (element) => this.dirty!.has(element) : undefined,
     });
     if (!result || !this.active) {
       this.snapshotStats.skipped++;
@@ -1343,6 +1558,25 @@ let onStop: ((runtime: Runtime) => void) | undefined;
 export const setStopHook = (hook: (runtime: Runtime) => void): void => {
   onStop = hook;
 };
+
+/** The snapshot a settled transition takes. */
+const SNAPSHOT_TRIGGER: Record<TransitionTrigger, SnapshotTrigger> = {
+  route: "route",
+  reload: "route",
+  restart: "route",
+  visibility: "visible",
+  visual_viewport: "visual_viewport",
+};
+
+/** How this document was loaded: navigate, reload, back_forward or prerender; null when unknown. */
+function navigationType(): string | null {
+  try {
+    const entry = performance.getEntriesByType?.("navigation")[0] as PerformanceNavigationTiming | undefined;
+    return typeof entry?.type === "string" ? entry.type : null;
+  } catch {
+    return null;
+  }
+}
 
 const idle = (): Promise<void> =>
   new Promise((resolve) => {

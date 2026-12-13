@@ -74,7 +74,13 @@ export interface InteractionOptions {
   hoverRecordIntervalMs?: number;
   /** At most this many `ui.hover.settled` events per minute per page. Default 30. */
   maxHoverRecordsPerMinute?: number;
-  /** Quiet time after the last resize before a snapshot. Default 500 ms. */
+  /**
+   * Quiet time (no DOM change, no observed request in flight) after a route
+   * change, reload, restart, return to the tab or visual viewport change before
+   * its `ui.transition.settled` is sent (1.6.0). Default 500 ms.
+   */
+  transitionSettleMs?: number;
+  /** Quiet time after the last resize (or visual viewport change) before a snapshot. Default 500 ms. */
   resizeSettleMs?: number;
   /** Delay after the tab becomes visible again before a snapshot. Default 300 ms. */
   visibleSettleMs?: number;
@@ -160,6 +166,7 @@ export type EventType =
   | "ui.snapshot"
   | "ui.click.settled"
   | "ui.hover.settled"
+  | "ui.transition.settled"
   | "ui.finding"
   | "perf.summary";
 
@@ -178,7 +185,16 @@ export type LegacyData = Partial<{
   target_key: number;
 }>;
 
-export type SnapshotTrigger = "route" | "click" | "resize" | "visible" | "manual" | "hover" | "focus";
+export type SnapshotTrigger =
+  | "route"
+  | "click"
+  | "resize"
+  | "visible"
+  | "manual"
+  | "hover"
+  | "focus"
+  /** 1.6.0: the visual viewport changed (an on-screen keyboard, pinch zoom) without a window resize. */
+  | "visual_viewport";
 
 export interface SnapshotEventData {
   sha256: string;
@@ -242,6 +258,16 @@ export interface ClickSettledData {
   links_here_after?: number;
   /** Of those, links that are (or whose parent is) current or selected (1.5.0). */
   links_here_marked_after?: number;
+  /** 1.6.0: the longest a busy or skeleton indicator that appeared during the click showed before it cleared (80 to 1500 ms); 0 when none did. */
+  transient_busy_ms?: number;
+  /** 1.6.0: subtrees added during the click, rendered, and removed at least 80 ms later before it settled. */
+  transient_mount_count?: number;
+  /** 1.6.0: elements whose state bits changed more than once during the click (A -> B -> A, or A -> B -> C). */
+  state_oscillations?: number;
+  /** 1.6.0: fields the user had changed and not sent that the click left empty, without a request or a submit. */
+  dirty_dropped?: number;
+  /** 1.6.0: when the click ended, the focused control was mostly outside the visual viewport or its center was covered. */
+  active_occluded?: boolean;
   overlapped: boolean;
   incomplete: boolean;
   end_reason: ClickEndReason;
@@ -281,6 +307,44 @@ export interface HoverSettledData {
   has_hover_handler: boolean | null;
 }
 
+/** What started a non-click transition (1.6.0). */
+export type TransitionTrigger = "route" | "reload" | "restart" | "visibility" | "visual_viewport";
+
+/**
+ * What followed a route change, reload, restart, return to the tab or visual
+ * viewport change until the page went quiet (1.6.0). Counts, booleans and
+ * route templates only.
+ */
+export interface TransitionSettledData {
+  trigger: TransitionTrigger;
+  /** The route the user came from: the previous route, or the route the page left before a reload or restart; null when unknown. */
+  from_route: string | null;
+  /** The route when the transition settled. */
+  route_template: string | null;
+  /** The control the transition is about: the first field whose unsent input was lost, else the control clicked just before it (within 1 s of a route change, 2 s of the page leaving). Absent when none is known. */
+  control_id?: string;
+  settle_ms: number;
+  request_count: number;
+  request_failed_count: number;
+  error_count: number;
+  state_changes: number;
+  state_reverted: boolean;
+  state_oscillations: number;
+  transient_busy_ms: number;
+  transient_mount_count: number;
+  /** Fields with unsent user input on from_route when the transition began. */
+  dirty_before: number;
+  /** Fields with unsent user input on this route that were found again empty. */
+  dirty_dropped: number;
+  /** Reload or restart only: the page landed on another path than the one it left (within 2 minutes). */
+  route_fell_back: boolean;
+  active_occluded: boolean;
+  /** Time away: since the page left (reload, restart), was hidden (visibility), or since the previous route change (route, visual_viewport). Absent when unknown. */
+  elapsed_ms?: number;
+  before_snapshot_hash: string | null;
+  after_snapshot_hash: string | null;
+}
+
 export interface PerfSummaryData {
   window_ms: number;
   layout_shift_score: number | null;
@@ -311,7 +375,14 @@ export interface EvidenceEvent {
   occurred_at: string;
   type: EventType;
   attribution: "explicit" | "inferred" | "unknown";
-  data: LegacyData | SnapshotEventData | ClickSettledData | HoverSettledData | PerfSummaryData | FindingData;
+  data:
+    | LegacyData
+    | SnapshotEventData
+    | ClickSettledData
+    | HoverSettledData
+    | TransitionSettledData
+    | PerfSummaryData
+    | FindingData;
 }
 
 export interface Batch {

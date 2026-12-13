@@ -8,13 +8,17 @@ export const CHECK_NAMES = [
   "offscreen_control",
   "small_tap_target",
   "clipped_text",
+  "active_element_occluded",
   "dead_click",
   "rage_click",
   "slow_feedback",
   "silent_failure",
   "effect_not_applied",
   "error_after_click",
+  "unsubmitted_input_lost",
+  "context_lost_on_resume",
   "stuck_busy",
+  "transient_flash",
   "layout_shift",
   "slow_input",
   "broken_image",
@@ -39,13 +43,17 @@ export const CHECK_IDS: Record<CheckName, string> = {
   offscreen_control: "layout.offscreen_control",
   small_tap_target: "layout.small_tap_target",
   clipped_text: "layout.clipped_text",
+  active_element_occluded: "layout.active_element_occluded",
   dead_click: "click.dead_click",
   rage_click: "click.rage_click",
   slow_feedback: "click.slow_feedback",
   silent_failure: "click.silent_failure",
   effect_not_applied: "click.effect_not_applied",
   error_after_click: "click.error_after_click",
+  unsubmitted_input_lost: "state.unsubmitted_input_lost",
+  context_lost_on_resume: "navigation.context_lost_on_resume",
   stuck_busy: "stability.stuck_busy",
+  transient_flash: "stability.transient_flash",
   layout_shift: "stability.layout_shift",
   slow_input: "stability.slow_input",
   broken_image: "stability.broken_image",
@@ -59,6 +67,9 @@ export const CHECK_IDS: Record<CheckName, string> = {
   janky_animation: "motion.janky_animation",
   reduced_motion_ignored: "a11y.reduced_motion_ignored",
 };
+
+/** Checks over ui.click.settled and ui.transition.settled experience fields (1.6.0). */
+export const EXPERIENCE_EVENT_CHECKS: readonly CheckName[] = ["unsubmitted_input_lost", "context_lost_on_resume", "transient_flash"];
 
 /** Bumped when a check's meaning changes, so old and new findings are not mixed. */
 export const CHECK_VERSION = 1;

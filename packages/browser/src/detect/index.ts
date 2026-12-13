@@ -14,7 +14,8 @@ import { CHECK_NAMES, resolveOptions, type DetectOptions, type Finding, type Fin
 
 export { focusIndicatorFindings, hoverOnlyFindings, type FocusObservation, type HoverFocusObservation } from "./a11y";
 export { EFFECTS, effectFailed, effectFindings, type EffectKind, type EffectObservation } from "./effect";
-export { CHECK_IDS, CHECK_NAMES, CHECK_VERSION, toFindingData } from "./types";
+export { CHECK_IDS, CHECK_NAMES, CHECK_VERSION, EXPERIENCE_EVENT_CHECKS, toFindingData } from "./types";
+export { experienceEventFindings, FLASH_MAX_MS, FLASH_MIN_MS, FLASH_REQUEST_MS, type ExperiencePlace } from "./experience";
 export type { CheckName, DetectOptions, ElementRef, Evidence, Finding, FindingData } from "./types";
 export type { TimelineEvent } from "./timeline";
 export type { MotionRun } from "./motion";

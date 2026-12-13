@@ -16,6 +16,8 @@ export type {
   SignalName,
   SnapshotEventData,
   SnapshotTrigger,
+  TransitionSettledData,
+  TransitionTrigger,
 } from "./types";
 export type {
   InteractionSink,

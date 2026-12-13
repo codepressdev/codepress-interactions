@@ -5,6 +5,8 @@
  * for `settleMs`, the hard timeout, and bounded detection of dialogs and
  * overlays in added subtrees.
  */
+import { STATE } from "./format";
+import { STATE_ATTRIBUTES, stateBits } from "./state";
 import { now } from "./util";
 
 export const DIALOGS = 'dialog[open],[role="dialog"],[role="alertdialog"],[aria-modal="true"]';
@@ -15,7 +17,7 @@ export const SCAN_BUDGET = 256;
 
 const OBSERVED_ATTRIBUTES = [
   "class", "hidden", "open", "disabled", "aria-expanded", "aria-hidden",
-  "aria-busy", "aria-selected", "aria-checked", "aria-pressed", "aria-modal",
+  "aria-busy", "aria-selected", "aria-checked", "aria-pressed", "aria-modal", "data-skeleton",
 ];
 
 /** The observer configuration for a follow-through window; `extra` adds attributes (hovers add `style`). */
@@ -78,6 +80,12 @@ export interface FollowWindow {
    * `scheduleQuiet`. Absent means committed.
    */
   committed?: boolean;
+  /**
+   * Milliseconds the window must stay open after it went quiet (a busy
+   * indicator it showed may still clear as a transient flash); 0 or absent
+   * settles it.
+   */
+  hold?: () => number;
   quiet?: ReturnType<typeof setTimeout>;
   hard?: ReturnType<typeof setTimeout>;
 }
@@ -129,9 +137,18 @@ export class Follower<W extends FollowWindow, R extends string = never> {
 
   scheduleQuiet(window: W): void {
     clearTimeout(window.quiet);
-    window.quiet = setTimeout(() => {
-      if (this.current === window && window.inflight === 0) this.end(window, "settled");
-    }, this.host.settleMs);
+    const fire = () => {
+      if (this.current !== window || window.inflight !== 0) return;
+      let wait = 0;
+      try {
+        wait = window.hold?.() ?? 0;
+      } catch {
+        /* Settle as usual. */
+      }
+      if (wait > 0) window.quiet = setTimeout(fire, wait);
+      else this.end(window, "settled");
+    };
+    window.quiet = setTimeout(fire, this.host.settleMs);
   }
 
   /** Ends `window` if it is the open one and reports it; false when it was not open. */
@@ -159,5 +176,157 @@ export class Follower<W extends FollowWindow, R extends string = never> {
     clearTimeout(window.quiet);
     clearTimeout(window.hard);
     return true;
+  }
+}
+
+/** Busy and skeleton indicators (1.6.0): what a transient flash is made of. */
+export const BUSY_INDICATORS =
+  '[aria-busy="true"],[role="progressbar"],progress,[data-skeleton],[data-testid*="skeleton"],.animate-pulse';
+/** A busy indicator or subtree shown for less than this is not something a user sees. */
+export const TRANSIENT_MIN_MS = 80;
+/** A busy indicator shown longer than this is a loading state, not a flash. */
+export const TRANSIENT_MAX_MS = 1500;
+/** Attributes whose change can make an element a busy indicator or stop it being one. */
+const BUSY_ATTRIBUTES = new Set(["aria-busy", "class", "data-skeleton", "role", "data-testid"]);
+const STATE_ATTRIBUTE_NAMES = new Set<string>(STATE_ATTRIBUTES);
+const SKIP_MOUNT = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT", "BASE", "TITLE"]);
+/** Elements followed per window for each measure. */
+const MAX_BUSY = 64;
+const MAX_MOUNTS = 256;
+const MAX_STATEFUL = 256;
+/** Added subtrees whose rendering is checked per mutation callback. */
+const MOUNT_CHECKS = 16;
+const CLAIMED = ~STATE.links_here;
+
+const isBusy = (element: Element): boolean => {
+  try {
+    return element.matches(BUSY_INDICATORS);
+  } catch {
+    return false;
+  }
+};
+
+/** What happened inside a follow-through window and was gone before it settled (1.6.0). Counts only. */
+export interface ChurnSummary {
+  /** The longest a busy or skeleton indicator that appeared in the window showed before it cleared, 80 to 1500 ms; 0 when none did. */
+  transient_busy_ms: number;
+  /** Subtrees added in the window, rendered, and removed again at least 80 ms later. */
+  transient_mount_count: number;
+  /** Elements whose state bits changed more than once in the window (A -> B -> A, or A -> B -> C). */
+  state_oscillations: number;
+}
+
+/**
+ * Sub-settle churn: busy indicators and subtrees that came and went, and
+ * state that changed more than once, inside one follow-through window. Fed
+ * the window's mutation records; reads no text.
+ */
+export class Churn {
+  private busy = new Map<Element, number>();
+  private mounts = new Map<Element, { at: number; rendered: boolean }>();
+  /** Per element: state bits after its last change, and how many changes. */
+  private stateful = new Map<Element, { bits: number; changes: number }>();
+  private busyMax = 0;
+  private mountCount = 0;
+
+  records(records: readonly MutationRecord[], at = now()): void {
+    let checks = MOUNT_CHECKS;
+    /** Per element: each state attribute's value before this callback's first change to it. */
+    const touched = new Map<Element, Map<string, string | null>>();
+    for (let i = 0; i < records.length && i < 256; i++) {
+      const record = records[i];
+      if (record.type === "childList") {
+        const added = record.addedNodes;
+        for (let j = 0; j < added.length && j < 64; j++) {
+          const node = added[j];
+          if (!(node instanceof Element) || SKIP_MOUNT.has(node.tagName)) continue;
+          if (!this.mounts.has(node) && this.mounts.size < MAX_MOUNTS && node.isConnected) {
+            let rendered = false;
+            if (checks > 0) {
+              checks--;
+              try {
+                rendered = node.getClientRects().length > 0;
+              } catch {
+                /* Unknown: not counted. */
+              }
+            }
+            this.mounts.set(node, { at, rendered });
+          }
+          this.scanBusy(node, at);
+        }
+        continue;
+      }
+      if (record.type !== "attributes" || !record.attributeName) continue;
+      const target = record.target as Element;
+      const name = record.attributeName;
+      if (BUSY_ATTRIBUTES.has(name)) {
+        const busy = isBusy(target);
+        if (busy && !this.busy.has(target) && this.busy.size < MAX_BUSY) this.busy.set(target, at);
+        else if (!busy && this.busy.has(target)) this.endBusy(target, at);
+      }
+      if (STATE_ATTRIBUTE_NAMES.has(name)) {
+        let byName = touched.get(target);
+        if (!byName) touched.set(target, (byName = new Map()));
+        if (!byName.has(name)) byName.set(name, record.oldValue);
+      }
+    }
+    // Removed: anything followed that is no longer in the page, however it left.
+    for (const [element, mount] of this.mounts) {
+      if (element.isConnected) continue;
+      this.mounts.delete(element);
+      if (mount.rendered && at - mount.at >= TRANSIENT_MIN_MS) this.mountCount++;
+    }
+    for (const element of [...this.busy.keys()]) if (!element.isConnected) this.endBusy(element, at);
+    // State: one change per element per callback, compared with its bits before.
+    for (const [element, before] of touched) {
+      const after = element.isConnected ? stateBits(element, null) & CLAIMED : 0;
+      let seen = this.stateful.get(element);
+      if (!seen) {
+        if (this.stateful.size >= MAX_STATEFUL) continue;
+        const read = (name: string) => (before.has(name) ? before.get(name)! : element.getAttribute(name));
+        const start = stateBits(element, null, undefined, read) & CLAIMED;
+        this.stateful.set(element, (seen = { bits: start, changes: 0 }));
+      }
+      if (after !== seen.bits) {
+        seen.bits = after;
+        seen.changes++;
+      }
+    }
+  }
+
+  /** How long the window must stay open for a busy indicator it showed to clear or reach the flash limit. */
+  holdMs(at = now()): number {
+    let wait = 0;
+    for (const [element, since] of this.busy)
+      if (element.isConnected) wait = Math.max(wait, since + TRANSIENT_MAX_MS - at);
+    return Math.ceil(Math.max(0, wait));
+  }
+
+  summary(): ChurnSummary {
+    let oscillations = 0;
+    for (const seen of this.stateful.values()) if (seen.changes >= 2) oscillations++;
+    return {
+      transient_busy_ms: Math.round(this.busyMax),
+      transient_mount_count: Math.min(1_000_000, this.mountCount),
+      state_oscillations: oscillations,
+    };
+  }
+
+  private scanBusy(node: Element, at: number): void {
+    let budget = SCAN_BUDGET;
+    const walker = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
+    for (let current: Node | null = node; current && budget > 0 && this.busy.size < MAX_BUSY; current = walker.nextNode()) {
+      budget--;
+      const element = current as Element;
+      if (!this.busy.has(element) && isBusy(element)) this.busy.set(element, at);
+    }
+  }
+
+  private endBusy(element: Element, at: number): void {
+    const since = this.busy.get(element);
+    this.busy.delete(element);
+    if (since === undefined) return;
+    const shown = at - since;
+    if (shown >= TRANSIENT_MIN_MS && shown <= TRANSIENT_MAX_MS) this.busyMax = Math.max(this.busyMax, shown);
   }
 }

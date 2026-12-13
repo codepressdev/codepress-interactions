@@ -4,6 +4,27 @@ The three npm packages (`@codepress/interactions-browser`, `@codepress/interacti
 
 The Python SDK in `python/` is versioned separately and is not covered by 1.0.
 
+## 1.6.0
+
+`@codepress/interactions-browser` only; the React and Playwright packages are unchanged and accept it through their `^1.3.0` dependency. No existing check changed meaning, so `check_version` stays 1. Protocol v2: one new event and additive optional fields only; 1.5.0 batches and bodies still validate.
+
+Three general primitives describe what the user went through, so a reader can judge any unexpected sequence across clicks, route changes, reloads, restarts and on-screen keyboards, and four checks are derived from them.
+
+### Added
+
+- Snapshot state bits `focused` (1024), `populated` (2048), `dirty` (4096) and `outside_visual_viewport` (8192), and `visual_width`, `visual_height` and `visual_offset_top` on the snapshot viewport. Only a field's emptiness is read; password, hidden, file, one-time-code and `cc-*` fields and `[data-interactions-exclude]` never get `populated` or `dirty`. The new bits are optional in `legend.state` and never enter a click's `state_changes`.
+- Snapshot trigger `visual_viewport`: the visual viewport changed without a window resize (an on-screen keyboard, pinch zoom). Snapshots are also taken when a page comes back from the back-forward cache.
+- `ui.transition.settled`: what followed a route change, a reload or restart landing, a return to the tab or a visual viewport change until the page was quiet, with `trigger`, `from_route`, `route_template`, `control_id`, request, error and state counts, transient churn, `dirty_before`, `dirty_dropped`, `route_fell_back`, `active_occluded`, `elapsed_ms` and the snapshot hashes before and after. Attribution `inferred`, with a fresh `interaction_id`. Option `transitionSettleMs` (default 500).
+- A continuity record in `localStorage` (`codepress-interactions:continuity`, under 4 KB): route template and `control_id` of fields with unsent input (16 at most, 30 minutes), and one exit record read once by the next load within 2 minutes (the path only as a salted digest compared in the page). No text or text hash is stored or sent. Storage that throws turns it off silently. Dispatch `codepress:prepare-restart` on `window` before the app restarts itself.
+- `ui.click.settled` carries `transient_busy_ms`, `transient_mount_count`, `state_oscillations`, `dirty_dropped` and `active_occluded`.
+- Checks `layout.active_element_occluded`, `state.unsubmitted_input_lost`, `navigation.context_lost_on_resume` and `stability.transient_flash`, in `CHECK_NAMES`. `experienceEventFindings`, `EXPERIENCE_EVENT_CHECKS` and the `FLASH_*` thresholds in `@codepress/interactions-browser/detect`; `checkEvents` runs the event checks over stored `ui.click.settled` and `ui.transition.settled` events.
+
+### Changed
+
+- A click or transition window that goes quiet while a busy or skeleton indicator it showed is still up stays open until the indicator clears or is 1500 ms old, so a flash is measured whole. `settle_ms` still ends at the last effect; only when the event is sent moves.
+- The follow-through observers also watch `data-skeleton`.
+- A focused control covered at its center is reported as `layout.active_element_occluded` as well as `layout.overlap`, including by the Playwright sweep, which focuses each control.
+
 ## 1.5.0
 
 `@codepress/interactions-browser` only; the React and Playwright packages are unchanged and accept it through their `^1.3.0` dependency. No check changed meaning and no check was added, so `check_version` stays 1. Protocol v2: additive optional fields only.

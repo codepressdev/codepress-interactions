@@ -5,6 +5,7 @@
  */
 import { FLAGS, HIT_POINTS, POSITIONS, STATE, THEMES, type SnapshotBody, type Theme } from "./format";
 import { herePath, MAX_STATE_ROWS, stateBits } from "./state";
+import { experienceBits, experienceContext } from "./experience";
 import { blends, namedFromContent, paint, paintsOwnLayer, rootBackdrop, unnamedControl, UNMEASURED, type Backdrop } from "./a11y";
 import { composite, floorRatio, luminance, luminanceOf, parseColor, ratioOf } from "./color";
 import type { SnapshotTrigger } from "./types";
@@ -50,6 +51,8 @@ export interface WalkOptions {
   maxContrastElements?: number;
   /** Look for controls without an accessible name. Default true; false leaves out the `unnamed_controls` table. */
   unnamedControls?: boolean;
+  /** Fields the user changed and has not sent (the SDK runtime's tracker): sets the `dirty` state bit. Default: none. */
+  dirty?: (element: Element) => boolean;
 }
 
 export interface WalkResult {
@@ -223,6 +226,7 @@ export async function walkSnapshot(options: WalkOptions): Promise<WalkResult | n
     scroll_y: r2(window.scrollY),
     coarse_pointer: coarsePointer(),
     theme: themeOf(options.theme),
+    ...visualViewportOf(),
   };
   const tags = new Dictionary();
   const roles = new Dictionary();
@@ -241,6 +245,8 @@ export async function walkSnapshot(options: WalkOptions): Promise<WalkResult | n
   const unnamed: NonNullable<SnapshotBody["unnamed_controls"]> = { element: [], has_title: [], icon_only: [] };
   const state: NonNullable<SnapshotBody["state"]> = { element: [], bits: [], truncated: false };
   const here = herePath();
+  // Focus, the visual viewport and unsent input, read once per walk (1.6.0).
+  const experience = experienceContext(options.dirty);
   const candidates: ContrastCandidate[] = [];
   const painters: Painter[] = [];
   let contrastUnknown = 0;
@@ -395,7 +401,8 @@ export async function walkSnapshot(options: WalkOptions): Promise<WalkResult | n
 
     // UI state: bits only; the attribute values and hrefs read here are never recorded.
     if (!ignored) {
-      const bits = stateBits(element, here, popoverOpen);
+      const bits =
+        stateBits(element, here, popoverOpen) | experienceBits(element, rect.top, rect.height, interactive, visible, experience);
       if (bits) {
         if (state.element.length < MAX_STATE_ROWS) {
           state.element.push(index);
@@ -696,6 +703,23 @@ export function themeOf(host?: () => unknown): Theme {
     // fall through
   }
   return "unknown";
+}
+
+/** The visual viewport's size and top (1.6.0), when the browser has the API: sizes as integers, the top to 0.01 px. */
+function visualViewportOf(): { visual_width?: number; visual_height?: number; visual_offset_top?: number } {
+  try {
+    const vv = window.visualViewport;
+    if (!vv) return {};
+    const size = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.min(100000, Math.round(value))) : 0);
+    const top = Number(vv.offsetTop);
+    return {
+      visual_width: size(Number(vv.width)),
+      visual_height: size(Number(vv.height)),
+      visual_offset_top: Number.isFinite(top) ? r2(Math.max(-1e7, Math.min(1e7, top))) : 0,
+    };
+  } catch {
+    return {};
+  }
 }
 
 function coarsePointer(): boolean {

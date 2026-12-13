@@ -26,6 +26,7 @@ test("regenerate golden fixtures", async ({ page }) => {
        <p style="width:240px">Your order ships in two to three business days.</p>
        <nav data-testid="steps"><a data-testid="step-checkout" href="/checkout/8f14e45f/" aria-current="step">Checkout</a></nav>
        <button data-testid="checkout-save" id="save">Save</button>
+       <label style="display:block;margin-top:8px">Note <textarea data-testid="order-note"></textarea></label>
        <div style="position:relative;width:32px;height:32px;margin-top:16px">
          <div data-testid="cart-icon" style="width:32px;height:32px;background:#ccc"></div>
          <span data-testid="cart-count" data-layout-allow-overlap="cart-icon" style="position:absolute;right:-6px;top:-6px;width:14px;height:14px;background:#c00"></span>
@@ -65,6 +66,8 @@ test("regenerate golden fixtures", async ({ page }) => {
       requestLabel: (url: URL, init?: RequestInit) => `cart.${(init?.method ?? "GET").toLowerCase()}`,
     });
   });
+  // A note the user typed and has not sent: focused, populated and dirty in the snapshot's state table.
+  await page.fill('[data-testid="order-note"]', "Leave at the door");
   await page.evaluate(() => (window as any).handle.snapshot());
   // Snapshot checks run in idle time after the snapshot.
   await expect.poll(async () => events(await output(page)).some((e) => e.type === "ui.finding")).toBe(true);
@@ -76,6 +79,9 @@ test("regenerate golden fixtures", async ({ page }) => {
   // The pay button's left part, clear of the promo banner over its right half.
   await page.mouse.move(40, 24);
   await expect.poll(async () => events(await output(page)).some((e) => e.type === "ui.hover.settled")).toBe(true);
+  // A client-side route change: ui.transition.settled.
+  await page.evaluate(() => history.pushState({}, "", "/checkout/8f14e45f/review"));
+  await expect.poll(async () => events(await output(page)).some((e) => e.type === "ui.transition.settled")).toBe(true);
   const out = await output(page);
   const golden = out.snapshots[0];
   const body = golden.body;
@@ -94,7 +100,7 @@ test("regenerate golden fixtures", async ({ page }) => {
   expect(events(out).find((e) => e.type === "ui.snapshot" && e.data.sha256 === hover.data.snapshot_sha256)?.data.trigger).toBe("hover");
   const picked = events(out).filter(
     (e) =>
-      ["interaction.started", "request.started", "request.completed", "ui.click.settled", "ui.hover.settled", "perf.summary"].includes(e.type) ||
+      ["interaction.started", "request.started", "request.completed", "ui.click.settled", "ui.hover.settled", "ui.transition.settled", "perf.summary"].includes(e.type) ||
       (e.type === "ui.snapshot" && (e.data.sha256 === golden.sha256 || e.data.sha256 === hover.data.snapshot_sha256)),
   );
   // A real finding from the SDK's own checks: the banner over the pay button.

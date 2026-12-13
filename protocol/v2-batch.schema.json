@@ -61,6 +61,9 @@
           "$ref": "#/$defs/HoverSettledEvent"
         },
         {
+          "$ref": "#/$defs/TransitionSettledEvent"
+        },
+        {
           "$ref": "#/$defs/FindingEvent"
         },
         {
@@ -440,6 +443,95 @@
         }
       }
     },
+    "TransitionSettledEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "schema_version",
+        "source",
+        "source_instance_id",
+        "sequence",
+        "occurred_at",
+        "type",
+        "attribution",
+        "data"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "interaction_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "browser",
+            "server",
+            "worker"
+          ]
+        },
+        "source_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "elapsed_ms": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "ui.transition.settled"
+        },
+        "attribution": {
+          "const": "inferred"
+        },
+        "data": {
+          "$ref": "#/$defs/TransitionSettledData"
+        }
+      }
+    },
     "FindingEvent": {
       "type": "object",
       "additionalProperties": false,
@@ -803,9 +895,10 @@
             "visible",
             "manual",
             "hover",
-            "focus"
+            "focus",
+            "visual_viewport"
           ],
-          "description": "What took the snapshot. hover and focus (added in 1.2.0): an overlay opened after a resting pointer or keyboard focus (see ui.hover.settled)."
+          "description": "What took the snapshot. hover and focus (added in 1.2.0): an overlay opened after a resting pointer or keyboard focus (see ui.hover.settled). visual_viewport (added in 1.6.0): the visual viewport changed without a window resize (an on-screen keyboard opened or closed, pinch zoom), or a visual_viewport transition settled."
         },
         "route_template": {
           "anyOf": [
@@ -1048,6 +1141,34 @@
           "maximum": 1000000,
           "description": "Added in 1.5.0. Of links_here_after, the links that are, or whose parent element is, current or selected. A link here with nothing marked is a page that does not show where the user is. Absent before 1.5.0."
         },
+        "transient_busy_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Added in 1.6.0. The longest a busy or skeleton indicator ([aria-busy=true], [role=progressbar], progress, [data-skeleton], [data-testid*=skeleton], .animate-pulse) that appeared during the click showed before it cleared, counted only between 80 and 1500 ms; 0 when none did. A window stays open up to 1500 ms after such an indicator appeared so a flash can clear inside it. Absent before 1.6.0."
+        },
+        "transient_mount_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Added in 1.6.0. Subtrees added during the click that rendered and were removed at least 80 ms later, before it settled. Absent before 1.6.0."
+        },
+        "state_oscillations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Added in 1.6.0. Elements whose state bits (the 1.5.0 bits, all but links_here) changed more than once during the click: A to B and back to A, or A to B to C. Absent before 1.6.0."
+        },
+        "dirty_dropped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Added in 1.6.0. Fields the user had changed and not sent (see the snapshot dirty bit) that held something when the click began and were still in the page but empty when it ended, when the click made no request and was not on a submit control. Absent before 1.6.0."
+        },
+        "active_occluded": {
+          "type": "boolean",
+          "description": "Added in 1.6.0. When the click ended, the focused control (an editable field or a control) was at least half inside the layout viewport but less than half inside the visual viewport, or another element was on top at its center. Absent before 1.6.0."
+        },
         "overlapped": {
           "type": "boolean",
           "description": "Another click started before this one settled (on both clicks). Counts are never shared between them."
@@ -1201,6 +1322,174 @@
       },
       "description": "Added in 1.2.0. What followed a resting mouse or pen pointer or a keyboard focus until the page was quiet for hoverSettleMs. Sent only when at least one effect boolean is true; hovers and focuses that changed nothing are counted in perf.summary (hovers_silent, focus_silent). At most one per kind, control and route every hoverRecordIntervalMs (default 30 s) and maxHoverRecordsPerMinute (default 30) per page. Always attribution \"unknown\" with a null interaction_id."
     },
+    "TransitionSettledData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trigger",
+        "from_route",
+        "route_template",
+        "settle_ms",
+        "request_count",
+        "request_failed_count",
+        "error_count",
+        "state_changes",
+        "state_reverted",
+        "state_oscillations",
+        "transient_busy_ms",
+        "transient_mount_count",
+        "dirty_before",
+        "dirty_dropped",
+        "route_fell_back",
+        "active_occluded",
+        "before_snapshot_hash",
+        "after_snapshot_hash"
+      ],
+      "properties": {
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "route",
+            "reload",
+            "restart",
+            "visibility",
+            "visual_viewport"
+          ],
+          "description": "route: the path or route template changed (history, popstate, hashchange to another path), or the first load of a route where the user left unsent input. reload: the page was reloaded (or a discarded tab came back). restart: the page loaded after the app dispatched codepress:prepare-restart on window, within 2 minutes. visibility: the tab became visible again after at least 1 s hidden, or came back from the back-forward cache. visual_viewport: the visual viewport changed without a window resize (an on-screen keyboard, pinch zoom)."
+        },
+        "from_route": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^/[A-Za-z0-9_\\-./:{}\\[\\]*()+@~]{0,255}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The route the user came from: the previous route (route), the route the page left (reload, restart, read from the exit record kept in localStorage for 2 minutes), the current route (visibility, visual_viewport). Null when unknown."
+        },
+        "route_template": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^/[A-Za-z0-9_\\-./:{}\\[\\]*()+@~]{0,255}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The route when the transition settled (after any redirect)."
+        },
+        "control_id": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "The control the transition is about: the first field whose unsent input was found empty, else the control clicked within 1 s before a route change or 2 s before the page left (a link, a reload or restart button). Absent when none is known."
+        },
+        "settle_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Time from the transition to its last observed effect (DOM change, request end, viewport change) when settled; otherwise until the window ended."
+        },
+        "request_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "request_failed_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "error_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000
+        },
+        "state_changes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Elements whose state bits (the 1.5.0 bits, all but links_here) differ between the start and the end of the window, worked out from its DOM changes."
+        },
+        "state_reverted": {
+          "type": "boolean",
+          "description": "A state attribute changed and was back where it started when the window ended."
+        },
+        "state_oscillations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Elements whose state bits changed more than once in the window (A to B to A, or A to B to C)."
+        },
+        "transient_busy_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "The longest a busy or skeleton indicator that appeared in the window showed before it cleared, counted only between 80 and 1500 ms; 0 when none did. See ClickSettledData.transient_busy_ms."
+        },
+        "transient_mount_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Subtrees added in the window that rendered and were removed at least 80 ms later, before it settled."
+        },
+        "dirty_before": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Fields with unsent user input on from_route when the transition began (from the continuity record: route template and control ID only, never text)."
+        },
+        "dirty_dropped": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Fields with unsent user input on route_template, from earlier on this route or before a reload or restart, that were in the page again and empty when the transition settled. Input submitted with its form, sent with Enter or emptied by deleting or cutting is not unsent."
+        },
+        "route_fell_back": {
+          "type": "boolean",
+          "description": "Reload or restart only: the page left within the last 2 minutes and landed on another path than it left (the paths are compared in the page as salted digests and never sent). False for other triggers, and when the exit record is missing or expired."
+        },
+        "active_occluded": {
+          "type": "boolean",
+          "description": "When the window ended, the focused control was at least half inside the layout viewport but less than half inside the visual viewport, or another element was on top at its center."
+        },
+        "elapsed_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Time away: since the page left (reload, restart), since the tab was hidden (visibility), since the previous route change (route, visual_viewport). Absent when unknown."
+        },
+        "before_snapshot_hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The latest snapshot when the transition began; null when none."
+        },
+        "after_snapshot_hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The snapshot taken when it settled; null when skipped or the page went away."
+        }
+      },
+      "description": "Added in 1.6.0. What followed a change the user did not make with a click (a route change, a reload or restart landing, a return to the tab, a visual viewport change) until the page was quiet for transitionSettleMs with no observed request in flight. A route change during an open route, reload or restart transition (a redirect) is part of it. Always attribution \"inferred\" with a fresh interaction_id. Counts, booleans and route templates only."
+    },
     "FindingData": {
       "type": "object",
       "additionalProperties": false,
@@ -1221,7 +1510,7 @@
           "type": "string",
           "maxLength": 64,
           "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$",
-          "description": "Check identifier: layout.overlap, layout.spill, layout.page_h_scroll, layout.offscreen_control, layout.small_tap_target, layout.clipped_text, click.dead_click, click.rage_click, click.slow_feedback, click.silent_failure, click.effect_not_applied (1.3.0: a control declared with data-interaction-removes, -adds, -sets or -saves what a click must leave behind, and it was not there at settle or after a reload in the same tab; subject is null, control_id is the clicked control), click.error_after_click, stability.stuck_busy, stability.layout_shift, stability.slow_input, stability.broken_image, a11y.low_contrast (1.2.0), a11y.unnamed_control (1.2.0), a11y.no_focus_indicator (added in 1.2.0: keyboard focus reached control_id and its outline, box shadow, border colours and background colour, and those of two ancestors, were the same focused and unfocused; evidence kind_focus is true), a11y.hover_only_content (1.2.0: reported by the Playwright sweep only, never sent by the browser SDK; hovering control_id opened an overlay and keyboard focus on it did not), motion.layout_animation, motion.stuck_animation, motion.offscreen_loop, motion.janky_animation or a11y.reduced_motion_ignored (1.2.0: CSS animations and transitions observed in the page; subject is the animated element with index -1)."
+          "description": "Check identifier: layout.overlap, layout.spill, layout.page_h_scroll, layout.offscreen_control, layout.small_tap_target, layout.clipped_text, click.dead_click, click.rage_click, click.slow_feedback, click.silent_failure, click.effect_not_applied (1.3.0: a control declared with data-interaction-removes, -adds, -sets or -saves what a click must leave behind, and it was not there at settle or after a reload in the same tab; subject is null, control_id is the clicked control), click.error_after_click, stability.stuck_busy, layout.active_element_occluded (1.6.0: a snapshot's focused row is outside_visual_viewport or its center hit point is blocked), state.unsubmitted_input_lost (1.6.0: a ui.click.settled or ui.transition.settled with dirty_dropped > 0; subject is null), navigation.context_lost_on_resume (1.6.0: a reload or restart ui.transition.settled with route_fell_back; route_template is the route the page left), stability.transient_flash (1.6.0: a click or transition whose transient_busy_ms is 80 to 1500 with no request, or only requests that finished within 250 ms), stability.layout_shift, stability.slow_input, stability.broken_image, a11y.low_contrast (1.2.0), a11y.unnamed_control (1.2.0), a11y.no_focus_indicator (added in 1.2.0: keyboard focus reached control_id and its outline, box shadow, border colours and background colour, and those of two ancestors, were the same focused and unfocused; evidence kind_focus is true), a11y.hover_only_content (1.2.0: reported by the Playwright sweep only, never sent by the browser SDK; hovering control_id opened an overlay and keyboard focus on it did not), motion.layout_animation, motion.stuck_animation, motion.offscreen_loop, motion.janky_animation or a11y.reduced_motion_ignored (1.2.0: CSS animations and transitions observed in the page; subject is the animated element with index -1)."
         },
         "check_version": {
           "type": "integer",

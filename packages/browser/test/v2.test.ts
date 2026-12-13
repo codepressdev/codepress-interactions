@@ -136,7 +136,7 @@ describe("options", () => {
     const good = start({ release: "app@2.4.0+sha.1a2b" });
     good.handle.runAction("x", () => {});
     await good.handle.flush();
-    expect(good.sink.batches[0]).toMatchObject({ schema_version: 2, sdk_version: "1.5.0", release: "app@2.4.0+sha.1a2b" });
+    expect(good.sink.batches[0]).toMatchObject({ schema_version: 2, sdk_version: "1.6.0", release: "app@2.4.0+sha.1a2b" });
     good.handle.shutdown();
     const bad = start({ release: "has spaces and <html>" });
     bad.handle.runAction("x", () => {});
@@ -217,7 +217,7 @@ describe("contract", () => {
     const { state: _l, ...olderLegend } = body.legend;
     expect(validateSnapshot({ ...older, legend: olderLegend }), JSON.stringify(validateSnapshot.errors)).toBe(true);
     // Bits are numbers in range; values are fixed; nothing else rides along.
-    expect(validateSnapshot({ ...body, state: { ...body.state, bits: [1024] } })).toBe(false);
+    expect(validateSnapshot({ ...body, state: { ...body.state, bits: [16384] } })).toBe(false);
     expect(validateSnapshot({ ...body, state: { ...body.state, bits: [0] } })).toBe(false);
     expect(validateSnapshot({ ...body, state: { ...body.state, href: ["/x"] } })).toBe(false);
     expect(validateSnapshot({ ...body, legend: { ...body.legend, state: { ...STATE, current: 2 } } })).toBe(false);
@@ -232,6 +232,52 @@ describe("contract", () => {
     expect(validateBatch(one({ ...click, data: before15 })), JSON.stringify(validateBatch.errors)).toBe(true);
     expect(validateBatch(one({ ...click, data: { ...click.data, state_reverted: "yes" } }))).toBe(false);
     expect(validateBatch(one({ ...click, data: { ...click.data, marked_after: -1 } }))).toBe(false);
+  });
+
+  it("1.6.0 experience: transition events, the new click fields, state bits and visual viewport validate; 1.5.0 data still does", () => {
+    const validateSnapshot = snapshotValidator();
+    const batch = JSON.parse(readFileSync(resolve(protocol, "v2-batch.json"), "utf8"));
+    const body = JSON.parse(readFileSync(resolve(protocol, "v2-snapshot.json"), "utf8"));
+    const one = (event: any) => ({ ...batch, events: [event] });
+    // The golden body: a typed, unsent, focused note; the viewport's visual size.
+    expect(body.state.bits).toContain(STATE.focused | STATE.populated | STATE.dirty);
+    expect(body.viewport).toMatchObject({ visual_width: 800, visual_height: 600, visual_offset_top: 0 });
+    // A 1.5.0 body: ten legend bits, no visual viewport.
+    const { focused: _f, populated: _p, dirty: _d, outside_visual_viewport: _o, ...legend15 } = body.legend.state;
+    const { visual_width: _w, visual_height: _h, visual_offset_top: _t, ...viewport15 } = body.viewport;
+    expect(validateSnapshot({ ...body, viewport: viewport15, legend: { ...body.legend, state: legend15 }, state: { ...body.state, bits: [1] } }), JSON.stringify(validateSnapshot.errors)).toBe(true);
+    expect(validateSnapshot({ ...body, state: { ...body.state, bits: [8192 | 1024] } })).toBe(true);
+    expect(validateSnapshot({ ...body, viewport: { ...body.viewport, visual_height: 412.5 } })).toBe(false);
+    expect(validateSnapshot({ ...body, viewport: { ...body.viewport, visual_offset_top: 12.25 } })).toBe(true);
+
+    const transition = batch.events.find((e: any) => e.type === "ui.transition.settled");
+    expect(transition.attribution).toBe("inferred");
+    expect(transition.interaction_id).toMatch(/^[0-9a-f-]{36}$/);
+    for (const trigger of ["route", "reload", "restart", "visibility", "visual_viewport"])
+      expect(validateBatch(one({ ...transition, data: { ...transition.data, trigger } }))).toBe(true);
+    expect(validateBatch(one({ ...transition, data: { ...transition.data, trigger: "click" } }))).toBe(false);
+    // Optional fields are left out when unknown, never null; the rest are required.
+    const { control_id: _c, elapsed_ms: _e, ...bare } = transition.data;
+    expect(validateBatch(one({ ...transition, data: bare })), JSON.stringify(validateBatch.errors)).toBe(true);
+    expect(validateBatch(one({ ...transition, data: { ...bare, from_route: null, route_template: null, before_snapshot_hash: null, after_snapshot_hash: null } }))).toBe(true);
+    expect(validateBatch(one({ ...transition, data: { ...bare, control_id: null } }))).toBe(false);
+    expect(validateBatch(one({ ...transition, data: { ...bare, elapsed_ms: null } }))).toBe(false);
+    const { dirty_dropped: _dd, ...missing } = transition.data;
+    expect(validateBatch(one({ ...transition, data: missing }))).toBe(false);
+    expect(validateBatch(one({ ...transition, data: { ...transition.data, draft_text: "hi" } }))).toBe(false);
+    expect(validateBatch(one({ ...transition, attribution: "explicit" }))).toBe(false);
+
+    const click = batch.events.find((e: any) => e.type === "ui.click.settled");
+    for (const key of ["transient_busy_ms", "transient_mount_count", "state_oscillations", "dirty_dropped", "active_occluded"])
+      expect(click.data, key).toHaveProperty(key);
+    const { transient_busy_ms: _a, transient_mount_count: _b, state_oscillations: _s, dirty_dropped: _x, active_occluded: _y, ...click15 } = click.data;
+    expect(validateBatch(one({ ...click, data: click15 }))).toBe(true);
+    expect(validateBatch(one({ ...click, data: { ...click.data, dirty_dropped: null } }))).toBe(false);
+    const snapshot = batch.events.find((e: any) => e.type === "ui.snapshot");
+    expect(validateBatch(one({ ...snapshot, data: { ...snapshot.data, trigger: "visual_viewport" } }))).toBe(true);
+    const finding = batch.events.find((e: any) => e.type === "ui.finding");
+    for (const check of ["layout.active_element_occluded", "state.unsubmitted_input_lost", "navigation.context_lost_on_resume", "stability.transient_flash"])
+      expect(validateBatch(one({ ...finding, data: { ...finding.data, check } }))).toBe(true);
   });
 
   it("ui.hover.settled, the hover and focus snapshot triggers and the silent counters validate; 1.1.0 summaries still do", () => {

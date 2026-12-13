@@ -16,6 +16,7 @@ import {
   boundEvidence,
 } from "./types";
 import { lowContrast, unnamedControl } from "./a11y";
+import { occludedFocus } from "./experience";
 import { FIXED_POSITION, SnapshotView, area, intersect, type Content, type Rect } from "./view";
 
 const r2 = (value: number): number => {
@@ -90,6 +91,7 @@ export function layoutFindings(body: SnapshotBody, sha256: string | null, option
   if (on("broken_image")) brokenImage(ctx);
   if (on("low_contrast")) lowContrast(ctx);
   if (on("unnamed_control")) unnamedControl(ctx);
+  if (on("active_element_occluded")) occludedFocus(ctx);
   return ctx.out;
 }
 
