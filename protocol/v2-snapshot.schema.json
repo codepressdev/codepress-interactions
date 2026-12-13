@@ -95,6 +95,24 @@
             "unknown"
           ],
           "description": "Color scheme on screen: the host's theme() option when given (anything outside the enum is unknown), else prefers-color-scheme. Absent before 0.3.0."
+        },
+        "visual_width": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "Added in 1.6.0. visualViewport.width in CSS px, rounded. Absent without the Visual Viewport API."
+        },
+        "visual_height": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000,
+          "description": "Added in 1.6.0. visualViewport.height in CSS px, rounded: less than height under an on-screen keyboard or when zoomed in. Absent without the Visual Viewport API."
+        },
+        "visual_offset_top": {
+          "type": "number",
+          "minimum": -10000000,
+          "maximum": 10000000,
+          "description": "Added in 1.6.0. visualViewport.offsetTop in CSS px, to 0.01: where the visual viewport's top is inside the layout viewport. Absent without the Visual Viewport API."
         }
       }
     },
@@ -292,9 +310,21 @@
             },
             "links_here": {
               "const": 512
+            },
+            "focused": {
+              "const": 1024
+            },
+            "populated": {
+              "const": 2048
+            },
+            "dirty": {
+              "const": 4096
+            },
+            "outside_visual_viewport": {
+              "const": 8192
             }
           },
-          "description": "Added in 1.5.0. Bit values of state.bits; present only with a state table."
+          "description": "Added in 1.5.0. Bit values of state.bits; present only with a state table. focused, populated, dirty and outside_visual_viewport were added in 1.6.0."
         }
       },
       "description": "Fixed decoding tables, repeated in every body so a body is self-describing."
@@ -757,9 +787,9 @@
           "items": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 1023
+            "maximum": 16383
           },
-          "description": "Bitmask, see legend.state. current: aria-current present and not false. selected: aria-selected=true. expanded: aria-expanded=true. pressed: aria-pressed=true. checked: a checked checkbox or radio, or aria-checked=true. disabled: a disabled form control (:disabled, including inside a disabled fieldset) or aria-disabled=true. invalid: aria-invalid present and not false, or :user-invalid. busy: aria-busy=true. open: an open details or dialog, or an open popover. links_here: a same-origin a[href] whose path, trailing slash dropped except for /, equals the page's path."
+          "description": "Bitmask, see legend.state. current: aria-current present and not false. selected: aria-selected=true. expanded: aria-expanded=true. pressed: aria-pressed=true. checked: a checked checkbox or radio, or aria-checked=true. disabled: a disabled form control (:disabled, including inside a disabled fieldset) or aria-disabled=true. invalid: aria-invalid present and not false, or :user-invalid. busy: aria-busy=true. open: an open details or dialog, or an open popover. links_here: a same-origin a[href] whose path, trailing slash dropped except for /, equals the page's path. Added in 1.6.0: focused: the element has focus (the deepest document.activeElement). populated: a text input, textarea or editing host holds a non-empty value, or a select is off its default option (only emptiness is read). dirty: the user changed the field (a trusted input event, or change on a select) in this page session and did not submit its form, press Enter in it or empty it by deleting or cutting. populated and dirty are never set on password, hidden or file inputs, autocomplete one-time-code or cc-* fields, or under data-interactions-exclude. outside_visual_viewport: an interactive or editable visible element at least half inside the layout viewport (by height) of which less than half is inside the visual viewport."
         },
         "truncated": {
           "type": "boolean",

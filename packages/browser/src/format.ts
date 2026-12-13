@@ -50,6 +50,28 @@ export const STATE = {
   open: 256,
   /** A same-origin link whose path is the page's path (trailing slash ignored). */
   links_here: 512,
+  /** 1.6.0: the element has focus (it is the deepest document.activeElement). Snapshot table only. */
+  focused: 1024,
+  /**
+   * 1.6.0: an editable field (text input, textarea, contenteditable) holds a
+   * non-empty value, or a select is off its default option. Never set on
+   * password, hidden, file, one-time-code or cc-* fields, or under
+   * [data-interactions-exclude]. Only emptiness is read. Snapshot table only.
+   */
+  populated: 2048,
+  /**
+   * 1.6.0: the user changed this field (a trusted input or change event) in
+   * this page session and it was not submitted with its form, sent with Enter
+   * or emptied by deleting or cutting. Same exclusions as populated. Snapshot
+   * table only.
+   */
+  dirty: 4096,
+  /**
+   * 1.6.0: an interactive or editable element at least half inside the layout
+   * viewport (by height) of which less than half is inside the visual viewport
+   * (under an on-screen keyboard, or zoomed away). Snapshot table only.
+   */
+  outside_visual_viewport: 8192,
 } as const;
 
 /** Color scheme on screen. A bounded enum: anything else is recorded as "unknown". */
@@ -74,6 +96,12 @@ export interface SnapshotBody {
     coarse_pointer?: boolean;
     /** Color scheme on screen: the host's `theme()` when given, else `prefers-color-scheme`. Absent before 0.3.0. */
     theme?: Theme;
+    /** `visualViewport.width`, CSS px (1.6.0). Absent without the Visual Viewport API. */
+    visual_width?: number;
+    /** `visualViewport.height`, CSS px (1.6.0): less than `height` under an on-screen keyboard or when zoomed. */
+    visual_height?: number;
+    /** `visualViewport.offsetTop`, CSS px (1.6.0): the visual viewport's top inside the layout viewport. */
+    visual_offset_top?: number;
   };
   document: { width: number; height: number };
   element_count: number;

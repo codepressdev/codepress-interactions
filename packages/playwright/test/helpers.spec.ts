@@ -420,10 +420,19 @@ test("sweep: a clean page has no findings", async ({ page }) => {
 test("sweep: findings seen at rest and while hovering are each reported once", async ({ page }) => {
   await serve(page, BROKEN + HOVER_ONLY);
   const result = await sweepInteractions(page, { routeSegments: ["shop"] });
-  expect(result.findings.map((f) => f.check).sort()).toEqual(["a11y.hover_only_content", "layout.overlap", "layout.spill"]);
+  // Since 1.6.0 focusing the checkout button, whose center the promo covers, is also layout.active_element_occluded.
+  expect(result.findings.map((f) => f.check).sort()).toEqual([
+    "a11y.hover_only_content",
+    "layout.active_element_occluded",
+    "layout.overlap",
+    "layout.spill",
+  ]);
+  const occluded = result.findings.find((f) => f.check === "layout.active_element_occluded")!;
+  expect(occluded.subject?.test_id).toBe("checkout");
+  expect(occluded.other?.test_id).toBe("promo");
   // Ignored fingerprints and checks narrow the result.
   const hoverOnly = result.findings.find((f) => f.check === "a11y.hover_only_content")!;
-  const accepted = await sweepInteractions(page, { routeSegments: ["shop"], ignoreFingerprints: [hoverOnly.fingerprint] });
+  const accepted = await sweepInteractions(page, { routeSegments: ["shop"], ignoreFingerprints: [hoverOnly.fingerprint, occluded.fingerprint] });
   expect(accepted.findings.map((f) => f.check).sort()).toEqual(["layout.overlap", "layout.spill"]);
   const onlyOverlap = await sweepInteractions(page, { checks: ["overlap"] });
   expect(onlyOverlap.findings.map((f) => f.check)).toEqual(["layout.overlap"]);

@@ -16,6 +16,7 @@ import {
   boundEvidence,
 } from "./types";
 import { SnapshotView } from "./view";
+import { experienceEventFindings } from "./experience";
 
 /** The parts of an event the checks read. Batches' `events` arrays fit as they are. */
 export interface TimelineEvent {
@@ -158,6 +159,15 @@ export function timelineFindings(
         clickFindings(data, options, on, (type, evidence) =>
           emit(type, at, control, event.interaction_id ?? null, evidence, subject),
         );
+        later.push(() => out.push(...experienceEventFindings(event.type, data, at, options, event.interaction_id ?? null)));
+        break;
+      }
+      case "ui.transition.settled": {
+        if (data.route_template !== undefined) place.route = str(data.route_template);
+        const at = snapshotPlace();
+        const sha = str(data.after_snapshot_hash) ?? str(data.before_snapshot_hash);
+        if (sha) at.sha256 = sha;
+        later.push(() => out.push(...experienceEventFindings(event.type, data, at, options, event.interaction_id ?? null)));
         break;
       }
       case "ui.state.changed": {

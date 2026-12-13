@@ -435,7 +435,9 @@ test("the check is off when left out of detect.checks, and pages without the mar
   await openPage(page, `<button id="b">Plain</button><script>b.onclick = () => fetch("/api/x")</script>`);
   await init(page, { clickSettleMs: 150 });
   await clickAndSettle(page, "#b");
-  expect(await page.evaluate(() => sessionStorage.length)).toBe(0);
+  // No expectation is stored. (Since 1.6.0 the tab id for exit records may be: the previous page left.)
+  expect(await page.evaluate(() => sessionStorage.getItem("codepress-interactions:effects"))).toBeNull();
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter((key) => key !== "codepress-interactions:tab"))).toEqual([]);
 });
 
 // ---- The next load decides only on evidence, once the page is quiet ---------

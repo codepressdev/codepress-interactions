@@ -4,7 +4,8 @@
  * observed in the window are counted, never attached to the click as explicit.
  */
 import type { EffectContracts, EffectWatch } from "./effect-contract";
-import { DIALOGS, Follower, observeOptions, scanAdded, type FollowWindow } from "./follow";
+import { activeOccluded, populated, type DirtyTracker } from "./experience";
+import { Churn, DIALOGS, Follower, observeOptions, scanAdded, type FollowWindow } from "./follow";
 import type { PerfSignals, SignalCounters } from "./perf";
 import { INTERACTIVE } from "./snapshot";
 import { STATE } from "./format";
@@ -16,6 +17,8 @@ const MAX_COUNT = 1_000_000;
 /** Text entry and pickers: focusing one is the click's visible effect (a caret or a picker). */
 const FIELD =
   'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),textarea,select,[contenteditable=""],[contenteditable="true"]';
+/** Controls that send their form: a field they empty was submitted, not lost. */
+const SUBMIT = 'button:not([type="button"]):not([type="reset"]),input[type="submit"],input[type="image"],form';
 /** Inputs after the click itself: what they cause belongs to them, not to the click. */
 const USER_INPUT = ["pointerdown", "mousedown", "touchstart", "keydown"] as const;
 
@@ -28,7 +31,10 @@ export interface ClickHost {
   routeTemplate(): string | null;
   /** Snapshot after settling; resolves with its hash, or null when skipped. */
   snapshotAfter(): Promise<string | null>;
-  emit(interactionId: string, data: ClickSettledData): void;
+  /** `requestMaxMs`: the slowest request the click waited for (local only, for the transient flash check). */
+  emit(interactionId: string, data: ClickSettledData, requestMaxMs: number): void;
+  /** Fields the user changed and has not sent (1.6.0); absent: dirty_dropped is not measured. */
+  dirty?: DirtyTracker;
   /** Effect contracts in the markup (`data-interaction-removes` and the like); absent when the check is off. */
   effects?: EffectContracts;
 }
@@ -76,6 +82,12 @@ interface ClickWindow extends FollowWindow {
    * before the first change, and whether a later change saw it on or off differently.
    */
   attributeTrack: Map<Element, Map<string, { value: string | null; first: boolean; moved: boolean }>>;
+  /** Busy indicators, subtrees and state that came and went (1.6.0). */
+  churn: Churn;
+  /** The slowest completed request, ms. */
+  requestMaxMs: number;
+  /** Dirty fields holding something when the click began (1.6.0). */
+  dirtyAtBegin: Element[];
 }
 
 /** Bits a click's state comparison looks at: everything but links_here, which moves with the route. */
@@ -115,6 +127,7 @@ export class ClickEffects {
         }
         if (!click.dialogOpened && scanAdded(records, isDialog)) click.dialogOpened = true;
         trackState(click, records);
+        click.churn.records(records);
         if (click.effect) this.host.effects?.records(click.effect, records);
         this.effect(click, true);
       },
@@ -244,7 +257,16 @@ export class ClickEffects {
       groupIndex: -1,
       markedBefore: null,
       attributeTrack: new Map(),
+      churn: new Churn(),
+      requestMaxMs: 0,
+      dirtyAtBegin: [],
     };
+    click.hold = () => click.churn.holdMs();
+    try {
+      click.dirtyAtBegin = this.host.dirty?.connected().filter(populated) ?? [];
+    } catch {
+      /* Not measured. */
+    }
     try {
       describeTarget(click, event, this.host.root);
     } catch {
@@ -270,13 +292,15 @@ export class ClickEffects {
     if (!click) return () => {};
     click.requests = Math.min(MAX_COUNT, click.requests + 1);
     click.inflight++;
-    click.lastEffect = now();
+    const started = now();
+    click.lastEffect = started;
     clearTimeout(click.quiet);
     let done = false;
     return (failed) => {
       if (done) return;
       done = true;
       if (this.current !== click) return;
+      click.requestMaxMs = Math.max(click.requestMaxMs, now() - started);
       click.inflight--;
       if (failed) click.failed++;
       this.effect(click, false);
@@ -367,6 +391,12 @@ export class ClickEffects {
     } catch {
       /* State that cannot be read is left out. */
     }
+    try {
+      Object.assign(data, click.churn.summary(), { active_occluded: activeOccluded(INTERACTIVE) });
+      if (this.host.dirty) data.dirty_dropped = dirtyEnd(click, this.host.dirty);
+    } catch {
+      /* Not measured: left out. */
+    }
     if (click.effect) {
       try {
         this.host.effects?.finish(click.effect, data, reason, click.id);
@@ -375,7 +405,7 @@ export class ClickEffects {
       }
     }
     if (reason !== "settled") {
-      this.host.emit(click.id, data);
+      this.host.emit(click.id, data, click.requestMaxMs);
       return;
     }
     let reported = false;
@@ -385,7 +415,7 @@ export class ClickEffects {
       this.awaitingAfter.delete(flush);
       if (!this.active) return;
       data.after_sha256 = hash;
-      this.host.emit(click.id, data);
+      this.host.emit(click.id, data, click.requestMaxMs);
     };
     const flush = () => report(null);
     this.awaitingAfter.add(flush);
@@ -394,6 +424,23 @@ export class ClickEffects {
       .catch(() => null)
       .then(report, flush);
   }
+}
+
+/**
+ * Fields the user had changed and not sent, holding something when the click
+ * began and still in the page but empty when it ended. A click that made a
+ * request or submitted sent them (they are no longer dirty); otherwise they
+ * were dropped. Either way they are forgotten.
+ */
+function dirtyEnd(click: ClickWindow, dirty: DirtyTracker): number {
+  let dropped = 0;
+  const sent = click.requests > 0 || click.control.matches(SUBMIT);
+  for (const field of click.dirtyAtBegin) {
+    if (!field.isConnected || !dirty.has(field) || populated(field)) continue;
+    if (!sent) dropped++;
+    dirty.clear(field);
+  }
+  return dropped;
 }
 
 /** Most elements a click follows for state: changed attributes, and added or removed subtrees. */
@@ -405,7 +452,10 @@ const MAX_TRACKED = 1000;
  * removed, with whether each was in the page when the click began (its first
  * record says). Nothing is scanned on the click path itself.
  */
-function trackState(click: ClickWindow, records: MutationRecord[]): void {
+/** What a window's state comparison follows: added or removed subtrees and state attributes' first old values. */
+export type StateTrack = Pick<ClickWindow, "moved" | "attributeTrack">;
+
+export function trackState(click: StateTrack, records: MutationRecord[]): void {
   for (let i = 0; i < records.length && i < 256; i++) {
     const record = records[i];
     if (record.type === "childList") {
@@ -449,43 +499,59 @@ function stateBegin(click: ClickWindow, root: Element): void {
 }
 
 /** State fields of ui.click.settled (1.5.0): counts and booleans only. */
-function stateEnd(click: ClickWindow, root: Element): Partial<ClickSettledData> {
-  const clicked = click.target ?? click.control;
+/**
+ * Elements whose state bits (all but links_here) differ between the window's
+ * start and now, and whether a state attribute changed and changed back.
+ * `pinned` is compared against `pinnedBefore` (the clicked control, read at the click).
+ */
+export function stateDiff(
+  track: StateTrack,
+  root: Element,
+  pinned: Element | null = null,
+  pinnedBefore = 0,
+): { changes: number; reverted: boolean } {
   const inPage = (element: Element) => element.isConnected && root.contains(element);
-  // Was it in the page when the click began? An element under an added or removed subtree takes that subtree's answer.
+  // Was it in the page when the window began? An element under an added or removed subtree takes that subtree's answer.
   const presentAtBegin = (element: Element): boolean => {
     for (let at: Element | null = element, steps = 0; at && steps < 256; at = at.parentElement, steps++) {
-      const present = click.moved.get(at);
+      const present = track.moved.get(at);
       if (present !== undefined) return present;
     }
     return inPage(element);
   };
   const before = (element: Element): number => {
-    if (element === clicked) return click.clickedBefore;
+    if (element === pinned) return pinnedBefore;
     if (!presentAtBegin(element)) return 0;
-    const changed = click.attributeTrack.get(element);
+    const changed = track.attributeTrack.get(element);
     const read = changed
       ? (name: string) => (changed.has(name) ? changed.get(name)!.value : element.getAttribute(name))
       : undefined;
     return stateBits(element, null, undefined, read) & CLAIMED;
   };
   const after = (element: Element): number => (inPage(element) ? stateBits(element, null) & CLAIMED : 0);
-  const candidates = new Set<Element>(click.attributeTrack.keys());
-  for (const node of click.moved.keys())
+  const candidates = new Set<Element>(track.attributeTrack.keys());
+  for (const node of track.moved.keys())
     for (const element of statefulIn(node, MAX_TRACKED)) {
       if (candidates.size >= 4 * MAX_TRACKED) break;
       candidates.add(element);
     }
-  candidates.add(clicked);
+  if (pinned) candidates.add(pinned);
   let changes = 0;
   for (const element of candidates) if (before(element) !== after(element)) changes++;
   let reverted = false;
-  for (const [element, byName] of click.attributeTrack)
+  for (const [element, byName] of track.attributeTrack)
     for (const [name, seen] of byName)
       if (seen.moved && attributeOn(name, element.getAttribute(name)) === seen.first) reverted = true;
+  return { changes: Math.min(MAX_COUNT, changes), reverted };
+}
+
+function stateEnd(click: ClickWindow, root: Element): Partial<ClickSettledData> {
+  const clicked = click.target ?? click.control;
+  const inPage = (element: Element) => element.isConnected && root.contains(element);
+  const { changes, reverted } = stateDiff(click, root, clicked, click.clickedBefore);
   const out: Partial<ClickSettledData> = {
-    state_changes: Math.min(MAX_COUNT, changes),
-    clicked_state_changed: after(clicked) !== click.clickedBefore,
+    state_changes: changes,
+    clicked_state_changed: (inPage(clicked) ? stateBits(clicked, null) & CLAIMED : 0) !== click.clickedBefore,
     state_reverted: reverted,
   };
   if (click.markedBefore !== null) {

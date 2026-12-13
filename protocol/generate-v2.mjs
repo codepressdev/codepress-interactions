@@ -59,12 +59,12 @@ const LegacyData = {
   description:
     "v1 event data, unchanged except: sdk_version moved to the batch, request_label (a bounded label returned by the host's requestLabel callback) was added, and target_key was added in 0.3.0.",
 };
-const TRIGGERS = ["route", "click", "resize", "visible", "manual", "hover", "focus"];
+const TRIGGERS = ["route", "click", "resize", "visible", "manual", "hover", "focus", "visual_viewport"];
 const THEMES = ["light", "dark", "unknown"];
 const SnapshotData = {
   ...strict({
     sha256: { type: "string", pattern: SHA, description: "SHA-256 of the uncompressed snapshot body bytes; the body is stored at /v2/snapshots/{sha256}." },
-    trigger: { type: "string", enum: TRIGGERS, description: "What took the snapshot. hover and focus (added in 1.2.0): an overlay opened after a resting pointer or keyboard focus (see ui.hover.settled)." },
+    trigger: { type: "string", enum: TRIGGERS, description: "What took the snapshot. hover and focus (added in 1.2.0): an overlay opened after a resting pointer or keyboard focus (see ui.hover.settled). visual_viewport (added in 1.6.0): the visual viewport changed without a window resize (an on-screen keyboard opened or closed, pinch zoom), or a visual_viewport transition settled." },
     route_template: nullable(str(256, ROUTE)),
     viewport_width: int(0, 100000),
     viewport_height: int(0, 100000),
@@ -108,6 +108,11 @@ const ClickData = {
     marked_after: { ...count, description: "Added in 1.5.0. The same count when the window ended; a group replaced meanwhile is found again by its position among groups. Absent when marked_before is, or when the group is gone." },
     links_here_after: { ...count, description: "Added in 1.5.0. Same-origin links (a[href]) whose path, trailing slash dropped except for /, equals the page's path when the window ended. The paths themselves are never recorded. Absent before 1.5.0." },
     links_here_marked_after: { ...count, description: "Added in 1.5.0. Of links_here_after, the links that are, or whose parent element is, current or selected. A link here with nothing marked is a page that does not show where the user is. Absent before 1.5.0." },
+    transient_busy_ms: { ...ms, description: "Added in 1.6.0. The longest a busy or skeleton indicator ([aria-busy=true], [role=progressbar], progress, [data-skeleton], [data-testid*=skeleton], .animate-pulse) that appeared during the click showed before it cleared, counted only between 80 and 1500 ms; 0 when none did. A window stays open up to 1500 ms after such an indicator appeared so a flash can clear inside it. Absent before 1.6.0." },
+    transient_mount_count: { ...count, description: "Added in 1.6.0. Subtrees added during the click that rendered and were removed at least 80 ms later, before it settled. Absent before 1.6.0." },
+    state_oscillations: { ...count, description: "Added in 1.6.0. Elements whose state bits (the 1.5.0 bits, all but links_here) changed more than once during the click: A to B and back to A, or A to B to C. Absent before 1.6.0." },
+    dirty_dropped: { ...count, description: "Added in 1.6.0. Fields the user had changed and not sent (see the snapshot dirty bit) that held something when the click began and were still in the page but empty when it ended, when the click made no request and was not on a submit control. Absent before 1.6.0." },
+    active_occluded: { type: "boolean", description: "Added in 1.6.0. When the click ended, the focused control (an editable field or a control) was at least half inside the layout viewport but less than half inside the visual viewport, or another element was on top at its center. Absent before 1.6.0." },
     overlapped: { type: "boolean", description: "Another click started before this one settled (on both clicks). Counts are never shared between them." },
     incomplete: { type: "boolean", description: "The window ended by timeout or by the page being hidden/unloaded." },
     end_reason: { type: "string", enum: ["settled", "overlapped", "timeout", "page_hidden"] },
@@ -123,6 +128,37 @@ const ClickData = {
     "What followed a click until the page was quiet for clickSettleMs with no observed request in flight. Always attribution \"inferred\"; interaction_id is the click's interaction.started id. Requests in the window are counted here and never marked explicit.",
 };
 const bool = (description) => ({ type: "boolean", description });
+const TRANSITION_TRIGGERS = ["route", "reload", "restart", "visibility", "visual_viewport"];
+const TransitionData = {
+  ...strict({
+    trigger: { type: "string", enum: TRANSITION_TRIGGERS, description: "route: the path or route template changed (history, popstate, hashchange to another path), or the first load of a route where the user left unsent input. reload: the page was reloaded (or a discarded tab came back). restart: the page loaded after the app dispatched codepress:prepare-restart on window, within 2 minutes. visibility: the tab became visible again after at least 1 s hidden, or came back from the back-forward cache. visual_viewport: the visual viewport changed without a window resize (an on-screen keyboard, pinch zoom)." },
+    from_route: { ...nullable(str(256, ROUTE)), description: "The route the user came from: the previous route (route), the route the page left (reload, restart, read from the exit record kept in localStorage for 2 minutes), the current route (visibility, visual_viewport). Null when unknown." },
+    route_template: { ...nullable(str(256, ROUTE)), description: "The route when the transition settled (after any redirect)." },
+    control_id: { ...str(128), description: "The control the transition is about: the first field whose unsent input was found empty, else the control clicked within 1 s before a route change or 2 s before the page left (a link, a reload or restart button). Absent when none is known." },
+    settle_ms: { ...ms, description: "Time from the transition to its last observed effect (DOM change, request end, viewport change) when settled; otherwise until the window ended." },
+    request_count: count,
+    request_failed_count: count,
+    error_count: count,
+    state_changes: { ...count, description: "Elements whose state bits (the 1.5.0 bits, all but links_here) differ between the start and the end of the window, worked out from its DOM changes." },
+    state_reverted: bool("A state attribute changed and was back where it started when the window ended."),
+    state_oscillations: { ...count, description: "Elements whose state bits changed more than once in the window (A to B to A, or A to B to C)." },
+    transient_busy_ms: { ...ms, description: "The longest a busy or skeleton indicator that appeared in the window showed before it cleared, counted only between 80 and 1500 ms; 0 when none did. See ClickSettledData.transient_busy_ms." },
+    transient_mount_count: { ...count, description: "Subtrees added in the window that rendered and were removed at least 80 ms later, before it settled." },
+    dirty_before: { ...count, description: "Fields with unsent user input on from_route when the transition began (from the continuity record: route template and control ID only, never text)." },
+    dirty_dropped: { ...count, description: "Fields with unsent user input on route_template, from earlier on this route or before a reload or restart, that were in the page again and empty when the transition settled. Input submitted with its form, sent with Enter or emptied by deleting or cutting is not unsent." },
+    route_fell_back: bool("Reload or restart only: the page left within the last 2 minutes and landed on another path than it left (the paths are compared in the page as salted digests and never sent). False for other triggers, and when the exit record is missing or expired."),
+    active_occluded: bool("When the window ended, the focused control was at least half inside the layout viewport but less than half inside the visual viewport, or another element was on top at its center."),
+    elapsed_ms: { ...ms, description: "Time away: since the page left (reload, restart), since the tab was hidden (visibility), since the previous route change (route, visual_viewport). Absent when unknown." },
+    before_snapshot_hash: { ...nullable({ type: "string", pattern: SHA }), description: "The latest snapshot when the transition began; null when none." },
+    after_snapshot_hash: { ...nullable({ type: "string", pattern: SHA }), description: "The snapshot taken when it settled; null when skipped or the page went away." },
+  }, [
+    "trigger", "from_route", "route_template", "settle_ms", "request_count", "request_failed_count", "error_count",
+    "state_changes", "state_reverted", "state_oscillations", "transient_busy_ms", "transient_mount_count",
+    "dirty_before", "dirty_dropped", "route_fell_back", "active_occluded", "before_snapshot_hash", "after_snapshot_hash",
+  ]),
+  description:
+    "Added in 1.6.0. What followed a change the user did not make with a click (a route change, a reload or restart landing, a return to the tab, a visual viewport change) until the page was quiet for transitionSettleMs with no observed request in flight. A route change during an open route, reload or restart transition (a redirect) is part of it. Always attribution \"inferred\" with a fresh interaction_id. Counts, booleans and route templates only.",
+};
 const HoverData = {
   ...strict({
     kind: { type: "string", enum: ["pointer", "focus"], description: "pointer: a mouse or pen pointer (never touch) rested on the control for at least hoverDwellMs. focus: keyboard focus (:focus-visible) reached it." },
@@ -182,7 +218,7 @@ const ElementRef = strict(
 const FindingData = {
   ...strict(
     {
-      check: { ...str(64, "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$"), description: "Check identifier: layout.overlap, layout.spill, layout.page_h_scroll, layout.offscreen_control, layout.small_tap_target, layout.clipped_text, click.dead_click, click.rage_click, click.slow_feedback, click.silent_failure, click.effect_not_applied (1.3.0: a control declared with data-interaction-removes, -adds, -sets or -saves what a click must leave behind, and it was not there at settle or after a reload in the same tab; subject is null, control_id is the clicked control), click.error_after_click, stability.stuck_busy, stability.layout_shift, stability.slow_input, stability.broken_image, a11y.low_contrast (1.2.0), a11y.unnamed_control (1.2.0), a11y.no_focus_indicator (added in 1.2.0: keyboard focus reached control_id and its outline, box shadow, border colours and background colour, and those of two ancestors, were the same focused and unfocused; evidence kind_focus is true), a11y.hover_only_content (1.2.0: reported by the Playwright sweep only, never sent by the browser SDK; hovering control_id opened an overlay and keyboard focus on it did not), motion.layout_animation, motion.stuck_animation, motion.offscreen_loop, motion.janky_animation or a11y.reduced_motion_ignored (1.2.0: CSS animations and transitions observed in the page; subject is the animated element with index -1)." },
+      check: { ...str(64, "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){1,3}$"), description: "Check identifier: layout.overlap, layout.spill, layout.page_h_scroll, layout.offscreen_control, layout.small_tap_target, layout.clipped_text, click.dead_click, click.rage_click, click.slow_feedback, click.silent_failure, click.effect_not_applied (1.3.0: a control declared with data-interaction-removes, -adds, -sets or -saves what a click must leave behind, and it was not there at settle or after a reload in the same tab; subject is null, control_id is the clicked control), click.error_after_click, stability.stuck_busy, layout.active_element_occluded (1.6.0: a snapshot's focused row is outside_visual_viewport or its center hit point is blocked), state.unsubmitted_input_lost (1.6.0: a ui.click.settled or ui.transition.settled with dirty_dropped > 0; subject is null), navigation.context_lost_on_resume (1.6.0: a reload or restart ui.transition.settled with route_fell_back; route_template is the route the page left), stability.transient_flash (1.6.0: a click or transition whose transient_busy_ms is 80 to 1500 with no request, or only requests that finished within 250 ms), stability.layout_shift, stability.slow_input, stability.broken_image, a11y.low_contrast (1.2.0), a11y.unnamed_control (1.2.0), a11y.no_focus_indicator (added in 1.2.0: keyboard focus reached control_id and its outline, box shadow, border colours and background colour, and those of two ancestors, were the same focused and unfocused; evidence kind_focus is true), a11y.hover_only_content (1.2.0: reported by the Playwright sweep only, never sent by the browser SDK; hovering control_id opened an overlay and keyboard focus on it did not), motion.layout_animation, motion.stuck_animation, motion.offscreen_loop, motion.janky_animation or a11y.reduced_motion_ignored (1.2.0: CSS animations and transitions observed in the page; subject is the animated element with index -1)." },
       check_version: int(1, 1000),
       fingerprint: { type: "string", pattern: "^[0-9a-f]{16,64}$", description: "Stable grouping key: SHA-256 (first 32 hex) of check, route_template, viewport width band and the elements' stable_id (or control_id); never coordinates, scroll offsets or text." },
       route_template: nullable(str(256, ROUTE)),
@@ -250,6 +286,7 @@ const batch = {
         { $ref: "#/$defs/SnapshotEvent" },
         { $ref: "#/$defs/ClickSettledEvent" },
         { $ref: "#/$defs/HoverSettledEvent" },
+        { $ref: "#/$defs/TransitionSettledEvent" },
         { $ref: "#/$defs/FindingEvent" },
         { $ref: "#/$defs/PerfSummaryEvent" },
       ],
@@ -258,12 +295,14 @@ const batch = {
     SnapshotEvent: envelope({ const: "ui.snapshot" }, "#/$defs/SnapshotData", { const: "unknown" }),
     ClickSettledEvent: envelope({ const: "ui.click.settled" }, "#/$defs/ClickSettledData", { const: "inferred" }),
     HoverSettledEvent: envelope({ const: "ui.hover.settled" }, "#/$defs/HoverSettledData", { const: "unknown" }),
+    TransitionSettledEvent: envelope({ const: "ui.transition.settled" }, "#/$defs/TransitionSettledData", { const: "inferred" }),
     FindingEvent: envelope({ const: "ui.finding" }, "#/$defs/FindingData", { type: "string", enum: ["inferred", "unknown"] }),
     PerfSummaryEvent: envelope({ const: "perf.summary" }, "#/$defs/PerfSummaryData", { const: "unknown" }),
     LegacyData,
     SnapshotData,
     ClickSettledData: ClickData,
     HoverSettledData: HoverData,
+    TransitionSettledData: TransitionData,
     FindingData,
     PerfSummaryData: PerfData,
     ElementRef,
@@ -276,7 +315,9 @@ const size = num(0, 1e7);
 const idx = int(-1, 49999);
 const FLAGS = { visible: 1, interactive: 2, clipped: 4, scrollable: 8, overlay: 16, ignored: 32, pointer_events_none: 64, opaque: 128, clips_content: 256, in_shadow: 512, popover_open: 1024, ellipsis: 2048, broken_image: 4096, aria_hidden: 8192, allow_overlap: 16384 };
 /** Flags 0.2.0 bodies do not list in their legend. */
-const STATE = { current: 1, selected: 2, expanded: 4, pressed: 8, checked: 16, disabled: 32, invalid: 64, busy: 128, open: 256, links_here: 512 };
+const STATE = { current: 1, selected: 2, expanded: 4, pressed: 8, checked: 16, disabled: 32, invalid: 64, busy: 128, open: 256, links_here: 512, focused: 1024, populated: 2048, dirty: 4096, outside_visual_viewport: 8192 };
+/** State bits 1.5.0 bodies do not list in their legend. */
+const LATER_STATE = ["focused", "populated", "dirty", "outside_visual_viewport"];
 const LATER_FLAGS = ["popover_open", "ellipsis", "broken_image", "aria_hidden", "allow_overlap"];
 const snapshot = {
   $schema: "https://json-schema.org/draft/2020-12/schema",
@@ -297,6 +338,9 @@ const snapshot = {
       scroll_y: coord,
       coarse_pointer: { type: "boolean", description: "(pointer: coarse) matched: the primary input is touch. Absent before 0.3.0." },
       theme: { type: "string", enum: THEMES, description: "Color scheme on screen: the host's theme() option when given (anything outside the enum is unknown), else prefers-color-scheme. Absent before 0.3.0." },
+      visual_width: { ...int(0, 100000), description: "Added in 1.6.0. visualViewport.width in CSS px, rounded. Absent without the Visual Viewport API." },
+      visual_height: { ...int(0, 100000), description: "Added in 1.6.0. visualViewport.height in CSS px, rounded: less than height under an on-screen keyboard or when zoomed in. Absent without the Visual Viewport API." },
+      visual_offset_top: { ...coord, description: "Added in 1.6.0. visualViewport.offsetTop in CSS px, to 0.01: where the visual viewport's top is inside the layout viewport. Absent without the Visual Viewport API." },
     }, ["width", "height", "client_width", "client_height", "device_pixel_ratio", "scroll_x", "scroll_y"]),
     document: strict({ width: size, height: size }),
     element_count: int(0, 50000),
@@ -317,8 +361,12 @@ const snapshot = {
           minItems: 5,
         },
         state: {
-          ...strict(Object.fromEntries(Object.entries(STATE).map(([k, v]) => [k, { const: v }]))),
-          description: "Added in 1.5.0. Bit values of state.bits; present only with a state table.",
+          // Bits added in 1.6.0 are optional so 1.5.0 bodies still validate.
+          ...strict(
+            Object.fromEntries(Object.entries(STATE).map(([k, v]) => [k, { const: v }])),
+            Object.keys(STATE).filter((k) => !LATER_STATE.includes(k)),
+          ),
+          description: "Added in 1.5.0. Bit values of state.bits; present only with a state table. focused, populated, dirty and outside_visual_viewport were added in 1.6.0.",
         },
       }, ["position", "flags", "hit_points"]),
       description: "Fixed decoding tables, repeated in every body so a body is self-describing.",
@@ -390,7 +438,7 @@ const snapshot = {
     state: {
       ...strict({
         element: col(int(0, 49999), "Row of an element with at least one state bit set, ascending."),
-        bits: col(int(1, 1023), "Bitmask, see legend.state. current: aria-current present and not false. selected: aria-selected=true. expanded: aria-expanded=true. pressed: aria-pressed=true. checked: a checked checkbox or radio, or aria-checked=true. disabled: a disabled form control (:disabled, including inside a disabled fieldset) or aria-disabled=true. invalid: aria-invalid present and not false, or :user-invalid. busy: aria-busy=true. open: an open details or dialog, or an open popover. links_here: a same-origin a[href] whose path, trailing slash dropped except for /, equals the page's path."),
+        bits: col(int(1, 16383), "Bitmask, see legend.state. current: aria-current present and not false. selected: aria-selected=true. expanded: aria-expanded=true. pressed: aria-pressed=true. checked: a checked checkbox or radio, or aria-checked=true. disabled: a disabled form control (:disabled, including inside a disabled fieldset) or aria-disabled=true. invalid: aria-invalid present and not false, or :user-invalid. busy: aria-busy=true. open: an open details or dialog, or an open popover. links_here: a same-origin a[href] whose path, trailing slash dropped except for /, equals the page's path. Added in 1.6.0: focused: the element has focus (the deepest document.activeElement). populated: a text input, textarea or editing host holds a non-empty value, or a select is off its default option (only emptiness is read). dirty: the user changed the field (a trusted input event, or change on a select) in this page session and did not submit its form, press Enter in it or empty it by deleting or cutting. populated and dirty are never set on password, hidden or file inputs, autocomplete one-time-code or cc-* fields, or under data-interactions-exclude. outside_visual_viewport: an interactive or editable visible element at least half inside the layout viewport (by height) of which less than half is inside the visual viewport."),
         truncated: { type: "boolean", description: "More than 10000 recorded elements had state; the rest are not listed." },
       }),
       description: "Added in 1.5.0. What the UI claims about each element, as bits read from ARIA and native state in the page; attribute values, hrefs and paths are never recorded. Elements matching the ignore selector are not listed. Absent when no recorded element has state.",

@@ -2,7 +2,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { events, expectValid, init, openPage, output, rowOf } from "./harness";
 
-const STATE = { current: 1, selected: 2, expanded: 4, pressed: 8, checked: 16, disabled: 32, invalid: 64, busy: 128, open: 256, links_here: 512 };
+const STATE = {
+  current: 1, selected: 2, expanded: 4, pressed: 8, checked: 16, disabled: 32, invalid: 64, busy: 128, open: 256, links_here: 512,
+  // 1.6.0
+  focused: 1024, populated: 2048, dirty: 4096, outside_visual_viewport: 8192,
+};
 
 const bitsOf = (body: any, testId: string): number => {
   const row = rowOf(body, testId);
@@ -87,7 +91,8 @@ test("a nav link to /foo/ landing on /foo with nothing marked current: links her
   // Home is still the one marked: the after snapshot shows it, and the link here has links_here only.
   const after = out.snapshots.find((s) => s.sha256 === click.after_sha256)!.body;
   expect(bitsOf(after, "nav-home")).toBe(STATE.current);
-  expect(bitsOf(after, "nav-foo")).toBe(STATE.links_here);
+  // The click focused the link (1.6.0).
+  expect(bitsOf(after, "nav-foo")).toBe(STATE.links_here | STATE.focused);
 });
 
 test("a nav link to /foo/ with nothing marked at all after the click: marked_after 0", async ({ page }) => {
@@ -116,7 +121,7 @@ test("a correct nav marks the link here: links_here_marked_after and marked_afte
   expect(click.clicked_state_changed).toBe(true);
   expect(click.state_reverted).toBe(false);
   const after = out.snapshots.find((s) => s.sha256 === click.after_sha256)!.body;
-  expect(bitsOf(after, "nav-foo")).toBe(STATE.current | STATE.links_here);
+  expect(bitsOf(after, "nav-foo")).toBe(STATE.current | STATE.links_here | STATE.focused);
   expect(bitsOf(after, "nav-home")).toBe(0);
 });
 
