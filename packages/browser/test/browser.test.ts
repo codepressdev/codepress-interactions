@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initInteractions, type InteractionHandle } from "../src/index";
+import { checkEvents } from "../src/detect";
+import { createMemorySink, initInteractions, type InteractionHandle, type InteractionOptions } from "../src/index";
 import { RecentKeys } from "../src/util";
 let handles: InteractionHandle[] = [];
 let sent: { input: RequestInfo | URL; init?: RequestInit }[];
@@ -548,5 +549,314 @@ describe("recent motion", () => {
     handles = [];
     fire("icon", "transitionrun");
     expect(runtime.recentMotion(menu, since)).toEqual({ animations: 0, transitions: 0 });
+  });
+});
+
+/** A runtime writing to a memory sink, with only the timers a test asks for. */
+const startMemory = (extra: Partial<InteractionOptions> = {}) => {
+  const sink = createMemorySink();
+  const handle = initInteractions({
+    sink,
+    flushIntervalMs: 3_600_000,
+    routeSettleMs: 3_600_000,
+    resizeSettleMs: 3_600_000,
+    visibleSettleMs: 3_600_000,
+    ...extra,
+  });
+  handles.push(handle);
+  const recorded = async () => {
+    await handle.flush();
+    return sink.batches.flatMap((batch) => batch.events) as any[];
+  };
+  return { handle, recorded };
+};
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const findingChecks = (events: any[]) =>
+  events.filter((event) => event.type === "ui.finding").map((event) => event.data.check);
+
+describe("fetch outcome", () => {
+  const clickOptions = { clickSettleMs: 20, clickTimeoutMs: 1000, snapshots: false };
+  /** One click whose handler only fetches and changes nothing on screen. */
+  const click = async (respond: () => Promise<Response>) => {
+    window.fetch = vi.fn(respond) as typeof fetch;
+    const { handle, recorded } = startMemory(clickOptions);
+    document.body.innerHTML = '<button data-testid="refresh">Refresh</button>';
+    await tick();
+    const button = document.querySelector("button")!;
+    button.addEventListener("click", () => void window.fetch("/api/data").catch(() => {}));
+    button.click();
+    let events: any[] = [];
+    await vi.waitFor(async () => {
+      events = await recorded();
+      expect(events.some((event) => event.type === "ui.click.settled")).toBe(true);
+    });
+    // The transition below needs its own runtime, not a lease on this one.
+    handle.shutdown();
+    return {
+      events,
+      completed: events.find((event) => event.type === "request.completed")!.data,
+      settled: events.find((event) => event.type === "ui.click.settled")!.data,
+    };
+  };
+  /** One route change that makes a request while its transition is open. */
+  const transition = async (respond: () => Promise<Response>) => {
+    window.fetch = vi.fn(respond) as typeof fetch;
+    const { handle, recorded } = startMemory({ transitionSettleMs: 30, snapshots: false, routeSegments: ["inbox"] });
+    try {
+      history.pushState({}, "", "/inbox");
+      await window.fetch("/api/inbox").catch(() => {});
+      let settled: any;
+      await vi.waitFor(async () => {
+        settled = (await recorded()).find((event) => event.type === "ui.transition.settled");
+        expect(settled).toBeDefined();
+      });
+      return settled.data;
+    } finally {
+      handle.shutdown();
+      history.replaceState({}, "", "/");
+    }
+  };
+
+  it("counts HTTP 304 Not Modified as a completed request, not a failure", async () => {
+    const { events, completed, settled } = await click(async () => new Response(null, { status: 304 }));
+    expect(completed).toMatchObject({ outcome: "completed", phase: "http_304" });
+    expect(settled).toMatchObject({ request_count: 1, request_failed_count: 0, mutation_count: 0 });
+    expect(checkEvents(events).map((finding) => finding.check)).not.toContain("click.silent_failure");
+    expect(findingChecks(events)).not.toContain("click.silent_failure");
+    expect(await transition(async () => new Response(null, { status: 304 }))).toMatchObject({
+      request_count: 1,
+      request_failed_count: 0,
+    });
+  });
+
+  it.each([
+    ["HTTP 400", async () => new Response(null, { status: 400 }), "http_400"],
+    ["HTTP 404", async () => new Response(null, { status: 404 }), "http_404"],
+    ["HTTP 500", async () => new Response(null, { status: 500 }), "http_500"],
+    ["status 0 (Response.error())", async () => Response.error(), "http_0"],
+    ["a rejected fetch", async () => Promise.reject(new TypeError("Failed to fetch")), undefined],
+  ] as const)("still counts %s as a failed request", async (_name, respond, phase) => {
+    expect(Response.error().status).toBe(0);
+    const { events, completed, settled } = await click(respond);
+    expect(completed.outcome).toBe("error");
+    expect(completed.phase).toBe(phase);
+    expect(settled).toMatchObject({ request_count: 1, request_failed_count: 1, mutation_count: 0 });
+    // The screen did not change, so a failed request after the click is a silent failure.
+    expect(checkEvents(events).map((finding) => finding.check)).toContain("click.silent_failure");
+    expect(await transition(respond)).toMatchObject({ request_count: 1, request_failed_count: 1 });
+  });
+});
+
+describe("busy, progress and status indicators", () => {
+  const KINDS = new Set(["busy", "progress_indicator", "status_region"]);
+  const indicatorStates = (events: any[]) =>
+    events
+      .filter((event) => event.type === "ui.state.changed" && KINDS.has(event.data.feedback_type))
+      .map((event) => [event.data.feedback_type, event.data.phase, event.data.control_id ?? null]);
+  /** Stuck busy findings were the indicators' clock read a minute from now. */
+  const stuck = (events: any[]) =>
+    checkEvents(events, { checks: ["stuck_busy"], now: Date.now() + 60_000 }).map((finding) => finding.check);
+
+  it.each([
+    ["busy", '<div aria-busy="true" data-testid="loading"></div>'],
+    ["progress_indicator", '<progress data-testid="loading"></progress>'],
+    ["progress_indicator", '<div role="progressbar" data-testid="loading"></div>'],
+    ["status_region", '<div role="status" data-testid="loading"></div>'],
+  ])("opens a %s mounted with its container once and closes it once", async (kind, markup) => {
+    const { recorded } = startMemory();
+    const container = document.createElement("section");
+    // Two records in one batch, both reaching the indicator: the container's
+    // insertion into body and the indicator's into the container.
+    document.body.append(container);
+    container.innerHTML = `<div>${markup}</div>`;
+    await tick();
+    expect(indicatorStates(await recorded())).toEqual([[kind, "appeared", "loading"]]);
+    container.remove();
+    await tick();
+    const events = await recorded();
+    expect(indicatorStates(events)).toEqual([
+      [kind, "appeared", "loading"],
+      [kind, "removed", "loading"],
+    ]);
+    expect(stuck(events)).toEqual([]);
+  });
+
+  it("opens a busy element once when both its insertion and its attribute reach it", async () => {
+    const { recorded } = startMemory();
+    const busy = document.createElement("div");
+    busy.dataset.testid = "loading";
+    document.body.append(busy);
+    busy.setAttribute("aria-busy", "true");
+    busy.setAttribute("aria-busy", "true");
+    await tick();
+    // Two records that each read it as no longer busy: one close.
+    busy.setAttribute("aria-busy", "false");
+    busy.removeAttribute("aria-busy");
+    await tick();
+    const events = await recorded();
+    expect(indicatorStates(events)).toEqual([
+      ["busy", "appeared", "loading"],
+      ["busy", "inactive", "loading"],
+    ]);
+    expect(stuck(events)).toEqual([]);
+  });
+
+  it("keeps an indicator open while it moves inside the root, and closes it when it leaves", async () => {
+    const { recorded } = startMemory();
+    document.body.innerHTML = '<section id="a"></section><section id="b"></section>';
+    await tick();
+    const [a, b] = Array.from(document.querySelectorAll("section"));
+    a.innerHTML = '<div><div aria-busy="true" data-testid="loading"></div></div>';
+    await tick();
+    const busy = a.querySelector("[aria-busy]")!;
+    // The indicator moves alone, then its new container moves: no close, no reopen.
+    b.append(busy);
+    await tick();
+    a.append(b);
+    await tick();
+    expect(indicatorStates(await recorded())).toEqual([["busy", "appeared", "loading"]]);
+    expect(stuck(await recorded())).toEqual(["stability.stuck_busy"]);
+    busy.remove();
+    await tick();
+    const events = await recorded();
+    expect(indicatorStates(events)).toEqual([
+      ["busy", "appeared", "loading"],
+      ["busy", "removed", "loading"],
+    ]);
+    expect(stuck(events)).toEqual([]);
+  });
+
+  it("closes an indicator that moves out of a custom root but stays in the document", async () => {
+    document.body.innerHTML = '<main id="app"></main><aside id="outside"></aside>';
+    const app = document.getElementById("app")!;
+    const { recorded } = startMemory({ root: app });
+    app.innerHTML = '<div role="progressbar" data-testid="upload"></div>';
+    await tick();
+    const progress = app.firstElementChild!;
+    document.getElementById("outside")!.append(progress);
+    await tick();
+    expect(progress.isConnected).toBe(true);
+    const events = await recorded();
+    expect(indicatorStates(events)).toEqual([
+      ["progress_indicator", "appeared", "upload"],
+      ["progress_indicator", "removed", "upload"],
+    ]);
+    expect(stuck(events)).toEqual([]);
+    // Outside the root it is no longer observed: its removal there says nothing.
+    progress.remove();
+    await tick();
+    expect(indicatorStates(await recorded())).toHaveLength(2);
+  });
+
+  it("closes an open indicator under its opening ID after its test ID changes or the hook stops allowing it", async () => {
+    let allowed = true;
+    const { recorded } = startMemory({ testId: (value) => (allowed ? value : null) });
+    document.body.innerHTML = '<div data-testid="save-status"></div><div data-testid="sync-status"></div>';
+    await tick();
+    const [renamed, hidden] = Array.from(document.querySelectorAll("div"));
+    renamed.setAttribute("aria-busy", "true");
+    hidden.setAttribute("aria-busy", "true");
+    await tick();
+    renamed.setAttribute("data-testid", "other-status");
+    renamed.remove();
+    allowed = false;
+    hidden.setAttribute("aria-busy", "false");
+    await tick();
+    const events = await recorded();
+    expect(indicatorStates(events)).toEqual([
+      ["busy", "active", "save-status"],
+      ["busy", "active", "sync-status"],
+      ["busy", "removed", "save-status"],
+      ["busy", "inactive", "sync-status"],
+    ]);
+    expect(stuck(events)).toEqual([]);
+  });
+
+  it.each(["removed", "no longer busy"])(
+    "closes an indicator %s in a batch the work budget cut short",
+    async (change) => {
+      const { handle, recorded } = startMemory({ maxMutationRecords: 16 });
+      document.body.innerHTML = '<div id="noise"></div><div aria-busy="true" data-testid="loading"></div>';
+      await tick();
+      const busy = document.querySelector("[aria-busy]")!;
+      const noise = document.getElementById("noise")!;
+      const dropped = handle.getDiagnostics().droppedEvents;
+      // Enough earlier records to exhaust the budget before the indicator's.
+      for (let index = 0; index < 20; index++) noise.append(document.createElement("span"));
+      if (change === "removed") busy.remove();
+      else busy.setAttribute("aria-busy", "false");
+      await tick();
+      expect(handle.getDiagnostics().droppedEvents).toBeGreaterThan(dropped);
+      const events = await recorded();
+      expect(indicatorStates(events)).toEqual([
+        ["busy", "appeared", "loading"],
+        ["busy", change === "removed" ? "removed" : "inactive", "loading"],
+      ]);
+      expect(stuck(events)).toEqual([]);
+    },
+  );
+
+  it("closes a busy indicator that was showing before start once per batch", async () => {
+    document.body.innerHTML =
+      '<section><div aria-busy="true" data-testid="loading"></div></section><div aria-busy="true" data-testid="saving"></div>';
+    const { recorded } = startMemory();
+    const saving = document.querySelector('[data-testid="saving"]')!;
+    document.querySelector("section")!.remove();
+    saving.setAttribute("aria-busy", "false");
+    saving.removeAttribute("aria-busy");
+    await tick();
+    expect(indicatorStates(await recorded())).toEqual([
+      ["busy", "removed", "loading"],
+      ["busy", "inactive", "saving"],
+    ]);
+  });
+
+  it("reports a busy progress bar as a progress indicator and closes indicators that lose their role", async () => {
+    const { recorded } = startMemory();
+    document.body.innerHTML =
+      '<progress aria-busy="true" data-testid="upload"></progress><div role="progressbar" aria-busy="true" data-testid="sync"></div><div role="status" data-testid="saved"></div>';
+    await tick();
+    expect(indicatorStates(await recorded())).toEqual([
+      ["progress_indicator", "appeared", "upload"],
+      ["progress_indicator", "appeared", "sync"],
+      ["status_region", "appeared", "saved"],
+    ]);
+    document.querySelector('[data-testid="sync"]')!.removeAttribute("role");
+    document.querySelector('[data-testid="saved"]')!.removeAttribute("role");
+    document.querySelector("progress")!.remove();
+    await tick();
+    const events = await recorded();
+    expect(indicatorStates(events).slice(3)).toEqual([
+      ["progress_indicator", "removed", "upload"],
+      ["progress_indicator", "inactive", "sync"],
+      ["status_region", "inactive", "saved"],
+    ]);
+    expect(stuck(events)).toEqual([]);
+  });
+
+  it("still reports a busy indicator that never closes as stuck", async () => {
+    const { recorded } = startMemory();
+    const container = document.createElement("section");
+    document.body.append(container);
+    container.innerHTML = '<div aria-busy="true" data-testid="loading"></div>';
+    await tick();
+    const findings = checkEvents(await recorded(), { checks: ["stuck_busy"], now: Date.now() + 60_000 });
+    expect(findings.map((finding) => finding.check)).toEqual(["stability.stuck_busy"]);
+    expect(findings[0].evidence).toMatchObject({ open_count: 1 });
+  });
+
+  it("forgets open indicators and the observer on shutdown", async () => {
+    const { handle, recorded } = startMemory();
+    const runtime = (window as any)[Symbol.for("@codepress/interactions-browser/v1")];
+    document.body.innerHTML = '<div aria-busy="true" data-testid="loading"></div>';
+    await tick();
+    expect(runtime.openIndicators.get("busy").size).toBe(1);
+    const before = indicatorStates(await recorded());
+    handle.shutdown();
+    expect(runtime.openIndicators.size).toBe(0);
+    expect(runtime.observer).toBeUndefined();
+    document.body.innerHTML = "";
+    await tick();
+    expect(indicatorStates(await recorded())).toEqual(before);
   });
 });
