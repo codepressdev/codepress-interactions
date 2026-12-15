@@ -6,7 +6,7 @@ import {
   type InteractionHandle,
   type InteractionOptions,
 } from "../src/index";
-import { checkSnapshot } from "../src/detect";
+import { checkEvents, checkSnapshot } from "../src/detect";
 
 const UUID_ID = "row-3f2a9c1e-7b4d-4e8a-9c21-5d6e7f809a1b";
 const DOMAIN_ID = "domain-row-acme.com";
@@ -138,12 +138,21 @@ describe("test IDs by default", () => {
     document.body.firstElementChild!.setAttribute("aria-busy", "true");
     document.body.lastElementChild!.setAttribute("aria-busy", "true");
     await new Promise((resolve) => setTimeout(resolve, 0));
+    document.body.firstElementChild!.setAttribute("aria-busy", "false");
+    document.body.lastElementChild!.setAttribute("aria-busy", "false");
+    await new Promise((resolve) => setTimeout(resolve, 0));
     await handle.flush();
-    const ids = eventsOf(sink)
+    const states = eventsOf(sink)
       .filter((e) => e.type === "ui.state.changed" && e.data.feedback_type === "busy")
-      .map((e) => e.data.control_id);
-    // Each status region reports appearing and turning busy.
-    expect(ids).toEqual([undefined, "save-status", undefined, "save-status"]);
+      .map((e) => [e.data.phase, e.data.control_id]);
+    // Each busy region opens once, though its insertion and its attribute
+    // record both reach it in the same batch, and closes under the same ID.
+    expect(states).toEqual([
+      ["appeared", undefined],
+      ["appeared", "save-status"],
+      ["inactive", undefined],
+      ["inactive", "save-status"],
+    ]);
     expect(JSON.stringify(sink.batches)).not.toContain(COUNTER_ID);
   });
 });
@@ -306,34 +315,70 @@ describe("the testId hook", () => {
   it("gets the hook's current answer on state events, not its first one", async () => {
     let allowed = true;
     const { handle, sink } = start({ testId: (value) => (allowed ? value : null) });
-    document.body.innerHTML = '<div data-testid="save-status"></div>';
+    document.body.innerHTML = '<div data-testid="save-status"></div><button data-testid="save-button"></button>';
+    await settled();
     const element = document.body.firstElementChild!;
+    const button = document.body.lastElementChild!;
     element.setAttribute("aria-busy", "true");
+    button.setAttribute("disabled", "");
     await settled();
     allowed = false;
     element.setAttribute("aria-busy", "false");
+    button.removeAttribute("disabled");
+    await settled();
+    element.setAttribute("aria-busy", "true");
+    button.setAttribute("disabled", "");
     await settled();
     await handle.flush();
-    const ids = eventsOf(sink)
-      .filter((e) => e.type === "ui.state.changed" && e.data.feedback_type === "busy" && e.data.phase !== "appeared")
-      .map((e) => e.data.control_id ?? null);
-    expect(ids).toEqual(["save-status", null]);
+    const states = (type: string) =>
+      eventsOf(sink)
+        .filter((e) => e.type === "ui.state.changed" && e.data.feedback_type === type)
+        .map((e) => [e.data.phase, e.data.control_id ?? null]);
+    // The close reuses the ID the hook approved when the indicator opened, so
+    // the pair balances; the next open and every disabled change ask again.
+    expect(states("busy")).toEqual([
+      ["active", "save-status"],
+      ["inactive", "save-status"],
+      ["active", null],
+    ]);
+    expect(states("disabled")).toEqual([
+      ["active", "save-button"],
+      ["inactive", null],
+      ["active", null],
+    ]);
+    // Only the open still showing is stuck: the first busy pair balanced.
+    const stuck = (events: any[]) => checkEvents(events, { checks: ["stuck_busy"], now: Date.now() + 60_000 });
+    const all = eventsOf(sink);
+    const reopened = all.map((e) => e.data.feedback_type).lastIndexOf("busy");
+    expect(stuck(all)).toHaveLength(1);
+    expect(stuck(all.filter((_, index) => index !== reopened))).toEqual([]);
   });
 
   it("asks the hook again when the element's ID changes", async () => {
-    const { handle, sink } = start({ testId: (value) => value });
+    const hook = vi.fn((value: string) => value);
+    const { handle, sink } = start({ testId: hook });
     document.body.innerHTML = '<div data-testid="first-status"></div>';
     const element = document.body.firstElementChild!;
+    await settled();
     element.setAttribute("aria-busy", "true");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settled();
     element.setAttribute("data-testid", "second-status");
     element.setAttribute("aria-busy", "false");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settled();
+    element.setAttribute("aria-busy", "true");
+    element.setAttribute("disabled", "");
+    await settled();
     await handle.flush();
     const ids = eventsOf(sink)
-      .filter((e) => e.type === "ui.state.changed" && e.data.feedback_type === "busy" && e.data.phase !== "appeared")
-      .map((e) => e.data.control_id);
-    expect(ids).toEqual(["first-status", "second-status"]);
+      .filter((e) => e.type === "ui.state.changed" && (e.data.feedback_type === "busy" || e.data.feedback_type === "disabled"))
+      .map((e) => [e.data.feedback_type, e.data.phase, e.data.control_id]);
+    expect(ids).toEqual([
+      ["busy", "active", "first-status"],
+      ["busy", "inactive", "first-status"],
+      ["busy", "active", "second-status"],
+      ["disabled", "active", "second-status"],
+    ]);
+    expect(hook).toHaveBeenCalledWith("second-status", expect.anything());
   });
 
   it("is part of the shared-instance identity", () => {

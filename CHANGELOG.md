@@ -4,6 +4,17 @@ The three npm packages (`@codepress/interactions-browser`, `@codepress/interacti
 
 The Python SDK in `python/` is versioned separately and is not covered by 1.0.
 
+## 1.6.1
+
+`@codepress/interactions-browser` only; the React and Playwright packages are unchanged and accept it through their `^1.3.0` dependency. No check changed meaning, so `check_version` stays 1. Protocol v2 is unchanged: 1.6.0 and 1.6.1 batches are the same shape.
+
+Two fixes for evidence that produced false findings.
+
+### Fixed
+
+- A `fetch` answered with HTTP 304 Not Modified (a conditional request revalidating a cached response) counts as a completed request, as it already did for `XMLHttpRequest`: `request.completed` has `outcome: "completed"` (its `phase` is still `http_304`) and it no longer counts in `request_failed_count` of `ui.click.settled` and `ui.transition.settled`, so it no longer raises `click.silent_failure`. Status 0 (an opaque response or `Response.error()`), 4xx, 5xx and a rejected `fetch` are still errors.
+- A busy element (`[aria-busy="true"]`), progress indicator (`progress`, `[role="progressbar"]`) or status region (`[role="status"]`) is reported open once, however many mutation records reach it: one mounted together with its container, or both inserted and set busy in the same batch, used to report `appeared` or `active` twice and close once, so `stability.stuck_busy` reported it stuck. Each open indicator closes once with the `control_id` it opened under, even if its test ID or the `testId` hook's answer changed since. Moving an open indicator inside `root` no longer closes and reopens it; moving it outside `root`, removing it or a change that makes it stop matching closes it, also in a batch cut short by `maxMutationRecords`. `shutdown()` releases the elements it tracked.
+
 ## 1.6.0
 
 `@codepress/interactions-browser` only; the React and Playwright packages are unchanged and accept it through their `^1.3.0` dependency. No existing check changed meaning, so `check_version` stays 1. Protocol v2: one new event and additive optional fields only; 1.5.0 batches and bodies still validate.

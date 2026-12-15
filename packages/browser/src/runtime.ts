@@ -107,6 +107,17 @@ interface PendingSnapshot extends SinkSnapshot {
   nextAt: number;
 }
 
+/**
+ * What each tracked indicator kind looks like while it shows, in precedence
+ * order: a busy progress bar is a progress indicator.
+ */
+const SHOWING = {
+  progress_indicator: 'progress,[role="progressbar"]',
+  busy: '[aria-busy="true"]',
+  status_region: '[role="status"]',
+} as const;
+type IndicatorKind = keyof typeof SHOWING;
+
 export class Runtime {
   readonly root: Element;
   private queue: EvidenceEvent[] = [];
@@ -129,6 +140,12 @@ export class Runtime {
   private requestHeaders = Object.getOwnPropertyDescriptor(Request.prototype, "headers")!.get!;
   private wrappedFetch?: typeof fetch;
   private observer?: MutationObserver;
+  /**
+   * Busy, progress and status indicators this observer reported open, each
+   * with the control ID it opened under. A close reuses that ID so the pair
+   * balances however the element's test ID or the hook's answer changed since.
+   */
+  private openIndicators = new Map<IndicatorKind, Map<Element, string | undefined>>();
   private timer?: ReturnType<typeof setInterval>;
   private sending: Promise<void> | null = null;
   private stopController = new AbortController();
@@ -788,6 +805,10 @@ export class Runtime {
 
   private startMutationEvidence(): void {
     const observerLimit = numberOption(this.options.maxMutationRecords, 50, 1000);
+    const open = this.openIndicators;
+    for (const kind of Object.keys(SHOWING) as IndicatorKind[]) open.set(kind, new Map());
+    this.removals.push(() => open.clear());
+    const mounted = (node: Node) => node.isConnected && this.root.contains(node);
     this.observer = new MutationObserver((records) => {
       let remaining = observerLimit;
       let truncated = false;
@@ -800,6 +821,38 @@ export class Runtime {
         }
         truncated = true;
         return false;
+      };
+      const testId = (element: Element) => {
+        ranHook = ranHook || this.testIdFilter !== undefined;
+        return elementTestId(element, this.testIdFilter);
+      };
+      // Elements closed in this batch: one closes at most once per batch,
+      // including one never reported open (it showed before the observer).
+      const closed = new Map<IndicatorKind, Set<Element>>();
+      const note = (
+        element: Element,
+        kind: IndicatorKind,
+        phase: "appeared" | "active" | "removed" | "inactive",
+      ) => {
+        const held = open.get(kind)!;
+        let controlId: string | undefined;
+        if (phase === "appeared" || phase === "active") {
+          // One element is one open indicator, however many records or
+          // ancestor subtrees in this batch reach it.
+          if (held.has(element)) return;
+          controlId = testId(element);
+          held.set(element, controlId);
+        } else {
+          let seen = closed.get(kind);
+          if (!seen) closed.set(kind, (seen = new Set()));
+          if (held.has(element)) {
+            controlId = held.get(element);
+            held.delete(element);
+          } else if (seen.has(element)) return;
+          else controlId = testId(element);
+          seen.add(element);
+        }
+        this.record("ui.state.changed", null, { feedback_type: kind, phase, control_id: controlId });
       };
       // Ancestor privacy checks also consume the callback budget. An exhausted
       // check cannot establish that a node is public, so it emits no evidence.
@@ -815,6 +868,9 @@ export class Runtime {
         return true;
       };
       const indicators = (node: Node, phase: "appeared" | "removed") => {
+        // Moved, not removed: it is still showing inside the observed root.
+        // Its subtree moved with it, so none of it closed either.
+        if (phase === "removed" && mounted(node)) return;
         if (!publicPath(node)) return;
         const pending = [node];
         let first = true;
@@ -828,22 +884,10 @@ export class Runtime {
           if (!root && candidate.nextSibling) pending.push(candidate.nextSibling);
           if (candidate instanceof Element) {
             if (!root && candidate.hasAttribute("data-interactions-exclude")) continue;
-            if (
-              candidate.matches(
-                'progress,[role="progressbar"],[role="status"],[aria-busy="true"]',
-              )
-            ) {
-              ranHook = this.testIdFilter !== undefined;
-              this.record("ui.state.changed", null, {
-                feedback_type: candidate.matches('progress,[role="progressbar"]')
-                  ? "progress_indicator"
-                  : candidate.matches('[aria-busy="true"]')
-                    ? "busy"
-                    : "status_region",
-                phase,
-                control_id: elementTestId(candidate, this.testIdFilter),
-              });
-            }
+            const kind = (Object.keys(SHOWING) as IndicatorKind[]).find((name) =>
+              candidate.matches(SHOWING[name]),
+            );
+            if (kind && !(phase === "removed" && mounted(candidate))) note(candidate, kind, phase);
           }
           // Only save a sibling and descend one edge at a time. Filtered walkers
           // may scan arbitrarily many rejected nodes inside a single nextNode().
@@ -862,20 +906,14 @@ export class Runtime {
         count++;
         if (record.type === "attributes") {
           const name = record.attributeName;
-          if (name === "aria-busy" || name === "disabled") {
-            ranHook = this.testIdFilter !== undefined;
+          if (name === "aria-busy")
+            note(target, "busy", target.getAttribute(name) === "true" ? "active" : "inactive");
+          else if (name === "disabled")
             this.record("ui.state.changed", null, {
-              feedback_type: name === "aria-busy" ? "busy" : "disabled",
-              phase: (
-                name === "aria-busy"
-                  ? target.getAttribute(name) === "true"
-                  : target.hasAttribute(name)
-              )
-                ? "active"
-                : "inactive",
-              control_id: elementTestId(target, this.testIdFilter),
+              feedback_type: "disabled",
+              phase: target.hasAttribute(name) ? "active" : "inactive",
+              control_id: testId(target),
             });
-          }
         }
         for (const [nodes, phase] of [
           [record.addedNodes, "appeared"],
@@ -889,6 +927,20 @@ export class Runtime {
         }
         if (truncated) break;
       }
+      // Whatever this batch did, including records the budget skipped: an
+      // indicator reported open that left the root or stopped showing closes
+      // now, under the ID it opened with. This touches only open indicators.
+      for (const [kind, held] of open)
+        for (const [element, controlId] of held) {
+          const inside = mounted(element);
+          if (inside && element.matches(SHOWING[kind])) continue;
+          held.delete(element);
+          this.record("ui.state.changed", null, {
+            feedback_type: kind,
+            phase: inside ? "inactive" : "removed",
+            control_id: controlId,
+          });
+        }
       if (count)
         this.record("ui.state.changed", null, {
           feedback_type: "structural_change",
@@ -1013,9 +1065,12 @@ export class Runtime {
           } catch {
             /* Unreadable cross-origin header. */
           }
-          done(!response.ok);
+          // Same success range as patchXHR: a 304 revalidation is a completed
+          // request. Status 0 (opaque, Response.error()) and 4xx/5xx are not.
+          const ok = response.status >= 200 && response.status < 400;
+          done(!ok);
           this.record("request.completed", id, {
-            outcome: response.ok ? "completed" : "error",
+            outcome: ok ? "completed" : "error",
             phase: `http_${response.status}`,
             duration_ms: clampMs(performance.now() - started),
             trace_id: traceId,
@@ -1542,6 +1597,7 @@ export class Runtime {
     this.stopController.abort();
     clearInterval(this.timer);
     this.observer?.disconnect();
+    this.observer = undefined;
     for (const remove of this.removals.reverse()) {
       try {
         remove();
