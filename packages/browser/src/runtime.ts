@@ -17,6 +17,7 @@ import type { SnapshotBody } from "./format";
 import { HoverEffects } from "./hover-effects";
 import { MotionTracker, type RecentMotion } from "./motion";
 import { PerfSignals } from "./perf";
+import type { RenderEvents } from "./render-events";
 import {
   callSink,
   createHttpSink,
@@ -43,6 +44,7 @@ import type {
   InteractionHandle,
   InteractionOptions,
   LegacyData,
+  PerfRendersData,
   SnapshotEventData,
   SnapshotTrigger,
   TransitionSettledData,
@@ -53,9 +55,11 @@ import {
   clampMs,
   controlIdOf,
   defaultRouteTemplate,
+  defaultTestIdFilter,
   elementTestId,
   routeSegmentSet,
   numberOption,
+  RENDER_SURFACES,
   safeHeaderName,
   safeIdentifier,
   safeLabel,
@@ -174,6 +178,9 @@ export class Runtime {
   private transitions?: TransitionEffects;
   private dirty?: DirtyTracker;
   private store?: ContinuityStore;
+  /** Render counts (1.7.0); undefined with the option off and until its code has loaded. */
+  private renders?: RenderEvents;
+  private loadingRenders?: Promise<void>;
   /** The route and path last seen, and when they changed (performance.now): a route transition's from_route and elapsed_ms. */
   private lastRoute: string | null = null;
   private lastPath = "";
@@ -258,6 +265,9 @@ export class Runtime {
       getDiagnostics: () => this.diagnostics(),
       snapshot: () =>
         released ? Promise.resolve(null) : this.requestSnapshot("manual"),
+      recordRenders: (counts) => {
+        if (!released) this.recordRenders(counts);
+      },
       runAction: (name, callback) => {
         if (released || !this.active)
           return callback({
@@ -302,6 +312,7 @@ export class Runtime {
             ...(this.transitions ? ["transitions"] : []),
             "performance",
             "motion",
+            ...(this.renders?.counting ? ["renders"] : []),
           ]
         : [],
       attribution: ATTRIBUTION,
@@ -333,6 +344,7 @@ export class Runtime {
     id: string | null,
     data: EventData,
     attribution?: EvidenceEvent["attribution"],
+    occurredAt?: string,
   ): void {
     if (!this.active) return;
     try {
@@ -348,7 +360,7 @@ export class Runtime {
         source: "browser",
         source_instance_id: this.sourceId,
         sequence: ++this.sequence,
-        occurred_at: new Date().toISOString(),
+        occurred_at: occurredAt ?? new Date().toISOString(),
         type,
         attribution: attribution ?? (id ? "explicit" : "unknown"),
         data,
@@ -575,6 +587,7 @@ export class Runtime {
       this.clicks?.pageHidden();
       this.hovers?.pageHidden();
       this.transitions?.pageHidden();
+      this.renders?.hidden();
       this.recordPerf();
       // A page kept in the back-forward cache comes back: its findings still
       // wait for a viewport. Only a page that is really going away sends them as they are.
@@ -588,10 +601,17 @@ export class Runtime {
         this.clicks?.pageHidden();
         this.hovers?.pageHidden();
         this.transitions?.pageHidden();
-      } else this.resumed();
+        // A phone may end a hidden page without another event: what is waiting goes now.
+        if (this.renders?.hidden()) void this.flush(true);
+      } else {
+        this.renders?.shown();
+        this.resumed();
+      }
     });
     listen(window, "pageshow", (event) => {
-      if ((event as PageTransitionEvent).persisted) this.resumed();
+      if (!(event as PageTransitionEvent).persisted) return;
+      this.renders?.shown();
+      this.resumed();
     });
     listen(window, "beforeunload", () => this.writeExit("beforeunload"));
     listen(window, "codepress:prepare-restart", () => {
@@ -626,12 +646,42 @@ export class Runtime {
     this.patchWindowOpen();
     this.timer = setInterval(
       () => {
-        void this.flush();
+        void this.flush(false, true);
       },
       numberOption(this.options.flushIntervalMs, 5000, 3600000),
     );
     this.triggers?.start();
     this.removals.push(() => this.triggers?.stop());
+    this.startRenders();
+  }
+
+  /** Loads the render counter when the option is on. A page that cannot load it goes without counts. */
+  private startRenders(): void {
+    const surface = this.options.renders?.surface;
+    if (!surface || !RENDER_SURFACES.includes(surface)) return;
+    this.loadingRenders = import("./render-events").then(
+      ({ RenderEvents }) => {
+        if (!this.active) return;
+        const renders = (this.renders = new RenderEvents({
+          surface,
+          root: this.root,
+          route: this.route(),
+          testId: this.testIdFilter ?? defaultTestIdFilter,
+          record: (data, occurredAt) => this.record("perf.renders", null, data, undefined, occurredAt),
+          dropped: () => this.dropped++,
+        }));
+        this.removals.push(() => renders.stop());
+      },
+    ).catch(() => {});
+  }
+
+  private recordRenders(counts: PerfRendersData): void {
+    try {
+      if (this.renders) this.renders.accept(counts);
+      else void this.loadingRenders?.then(() => this.active && this.renders?.accept(counts)).catch(() => {});
+    } catch {
+      /* Not counts: nothing to send. */
+    }
   }
 
   /** A control's identifier: its safe test ID, else a non-unique path of at most five tags. */
@@ -643,6 +693,7 @@ export class Runtime {
     this.clicks?.routeChanged();
     this.triggers?.routeChanged();
     const route = this.route();
+    this.renders?.routeChanged(route);
     const path = location.pathname;
     if (route === this.lastRoute && path === this.lastPath) return;
     const from = this.lastRoute;
@@ -1494,11 +1545,13 @@ export class Runtime {
     }
   }
 
-  flush(keepalive = false): Promise<void> {
+  /** `timed`: the flush timer's own call, which render counts do not start a batch for. */
+  flush(keepalive = false, timed = false): Promise<void> {
     if (!this.active) return Promise.resolve();
     if (this.sending) return this.sending;
     this.recordPerf();
     this.runTimelineChecks();
+    this.renders?.flush(!timed || this.queue.length > 0);
     this.sending = this.send(keepalive)
       .catch(() => {
         this.lastError = "transport_error";

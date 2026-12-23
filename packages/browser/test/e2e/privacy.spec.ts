@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Page } from "@playwright/test";
 import { events, expectValid, init, openPage, output } from "./harness";
+import { counting, reactKit, script, setVisibility } from "./react-kit";
 
 // Mixed case and digits: a default route template collapses it like an ID.
 const S = "Zq7Sentinel";
@@ -507,4 +508,52 @@ test("state attribute values and the hrefs compared for links_here reach no batc
   const everything = [...out.serialized, ...out.snapshots.map((s) => s.serialized)].join("\n");
   expect(everything.toLowerCase()).not.toContain(S.toLowerCase());
   expect(everything).not.toContain("other-");
+});
+
+test("render counts carry no text, prop, component name or dynamic test ID", async ({ page }) => {
+  await openPage(
+    page,
+    script(reactKit()) +
+      script(`
+        const { h, React, set, mount } = kit;
+        // A name a build would not minify away.
+        const ${S}Row = ({ id, n }) => h("li", { "data-testid": id, title: "${S}" + n }, "${S} row " + n);
+        const App = () => {
+          const [n, setN] = React.useState(0);
+          set.n = setN;
+          return h("main", { id: "${S}", className: "${S}" },
+            h(${S}Row, { id: "domain-row-${S}.example.com", n }),
+            h(${S}Row, { id: "customer-${S}-42", n }),
+            h(${S}Row, { id: "${S} with spaces", n }),
+            h("ul", { "data-testid": "customers" }, h(${S}Row, { id: "row-${S}.example.com", key: "${S}", n })));
+        };
+        mount(h(App));`),
+    {},
+    `/customers/${S}?q=${S}`,
+  );
+  await init(page, { renders: { surface: "web" }, routeSegments: ["customers"], snapshots: false });
+  await expect.poll(() => counting(page)).toBe(1);
+  await page.evaluate(() => {
+    const { flushSync, set } = (window as any).kit;
+    for (let i = 1; i < 4; i++) flushSync(() => set.n(i));
+  });
+  // Handed over from outside the page: the same filter.
+  await page.evaluate((S) => {
+    (window as any).handle.recordRenders({
+      window_ms: 1000, surface: "phone_shell", route_template: `/inbox?user=${S}`, commits: 1, renders: 2, unneeded: 1, mounts: 0, walk_ms: 0, stopped: false,
+      areas: [{ area: `row-${S}.example.com`, renders: 1, unneeded: 1, [S]: S }], other: { renders: 1, unneeded: 0 }, [S]: S,
+    });
+  }, S);
+  await setVisibility(page, "hidden");
+  const out = await output(page);
+  expectValid(out);
+  const sent = events(out).filter((e) => e.type === "perf.renders").map((e) => e.data);
+  expect(sent).toHaveLength(2);
+  const [shell, web] = [sent.find((d) => d.surface === "phone_shell"), sent.find((d) => d.surface === "web")];
+  expect(web).toMatchObject({
+    route_template: "/customers/:id", renders: 15, areas: [{ area: "customers", renders: 3, unneeded: 0 }], other: { renders: 12, unneeded: 0 },
+  });
+  expect(shell).toMatchObject({ route_template: null, renders: 2, areas: [], other: { renders: 2, unneeded: 1 } });
+  expect(out.serialized.join("")).not.toContain(S);
+  expect(out.serialized.join("")).not.toContain("example.com");
 });

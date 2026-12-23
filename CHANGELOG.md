@@ -4,6 +4,22 @@ The three npm packages (`@codepress/interactions-browser`, `@codepress/interacti
 
 The Python SDK in `python/` is versioned separately and is not covered by 1.0.
 
+## 1.7.0
+
+`@codepress/interactions-browser` only; the React and Playwright packages are unchanged and accept it through their `^1.3.0` dependency. No check changed meaning, so `check_version` stays 1. Protocol v2: one new event; 1.6.1 batches still validate. With the new option off, what the SDK sends is unchanged.
+
+### Added
+
+- Option `renders: { surface }`: counts how often each part of a React 19 screen rerenders in production builds, and how many of those rerenders changed nothing on screen. Off by default. The counter's code is a separate chunk, loaded only when it is on. See [React rerenders](packages/browser/README.md#react-rerenders).
+- Entry point `@codepress/interactions-browser/renders-boot`, imported before react-dom: it installs React's DevTools hook, or joins the one React DevTools or react-refresh installed. At most 400 bytes gzipped, checked by `pnpm pack:check`.
+- Event `perf.renders`: one per route and window (60 seconds of visible time, or up to the page being hidden) with `renders`, `unneeded`, `mounts` and up to 20 `areas` named by test ID. It travels with the next batch, or waits up to five minutes when nothing else is sent. A receiver that validates batches must accept it before an app turns the option on.
+- Entry point `@codepress/interactions-browser/renders`: the counter without any DOM access, for React Native, and `recordRenders(counts)` on the handle, which sends counts taken outside the page.
+- `node scripts/overhead.mjs --renders-only --engines chromium,webkit` measures what counting adds to a React update.
+
+### Changed
+
+- `package.json` lists the boot module in `sideEffects`, so a bundler keeps an import that uses nothing from it. The other entry points still have none.
+
 ## 1.6.1
 
 `@codepress/interactions-browser` only; the React and Playwright packages are unchanged and accept it through their `^1.3.0` dependency. No check changed meaning, so `check_version` stays 1. Protocol v2 is unchanged: 1.6.0 and 1.6.1 batches are the same shape.

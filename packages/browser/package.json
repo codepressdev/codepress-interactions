@@ -1,6 +1,6 @@
 {
   "name": "@codepress/interactions-browser",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "Privacy-first browser interaction evidence SDK: screen snapshots, click follow-through, UI checks and pluggable sinks",
   "license": "Apache-2.0",
   "type": "module",
@@ -37,6 +37,26 @@
         "types": "./dist/page-script.d.cts",
         "default": "./dist/page-script.cjs"
       }
+    },
+    "./renders": {
+      "import": {
+        "types": "./dist/renders.d.ts",
+        "default": "./dist/renders.js"
+      },
+      "require": {
+        "types": "./dist/renders.d.cts",
+        "default": "./dist/renders.cjs"
+      }
+    },
+    "./renders-boot": {
+      "import": {
+        "types": "./dist/renders-boot.d.ts",
+        "default": "./dist/renders-boot.js"
+      },
+      "require": {
+        "types": "./dist/renders-boot.d.cts",
+        "default": "./dist/renders-boot.cjs"
+      }
     }
   },
   "files": [
@@ -59,7 +79,11 @@
   "publishConfig": {
     "access": "public"
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/renders-boot.js",
+    "./dist/renders-boot.cjs",
+    "./src/renders-boot.ts"
+  ],
   "keywords": [
     "telemetry",
     "layout",
@@ -75,11 +99,21 @@
       ],
       "page-script": [
         "./dist/page-script.d.ts"
+      ],
+      "renders": [
+        "./dist/renders.d.ts"
+      ],
+      "renders-boot": [
+        "./dist/renders-boot.d.ts"
       ]
     }
   },
   "devDependencies": {
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-19-2": "npm:react@19.2.5",
+    "react-dom": "19.3.0",
+    "react-dom-19-2": "npm:react-dom@19.2.5",
+    "react-refresh": "0.18.0",
+    "react-test-renderer": "19.3.0"
   }
 }

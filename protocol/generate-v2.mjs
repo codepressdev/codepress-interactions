@@ -198,6 +198,36 @@ const PerfData = {
   description:
     "Performance signal totals since the previous summary. A signal the browser does not support is null and listed in unavailable, never reported as zero.",
 };
+const SURFACES = ["web", "desktop", "phone_web", "phone_shell"];
+/** A busy screen passes a million rerenders in minutes. */
+const renderCount = int(0, 1000000000);
+const RendersData = {
+  ...strict({
+    window_ms: { ...ms, description: "Visible time on this route in the window, while counting. Time the page was hidden is left out, and nothing is counted then." },
+    surface: { type: "string", enum: SURFACES, description: "Where the screen was shown, as the app says: web (a browser), desktop (a desktop app), phone_web (a page inside a phone app) or phone_shell (a phone app's native screens)." },
+    route_template: nullable(str(256, ROUTE)),
+    commits: { ...renderCount, description: "React commits." },
+    renders: { ...renderCount, description: "Function, class, memo and forwardRef components that ran again. Equals the sum over areas plus other. A component React called and then discarded without a commit is not seen." },
+    unneeded: { ...renderCount, description: "Of renders, those beneath which nothing changed on screen: nothing added, removed or moved, no text or element property changed (compared by value, functions ignored), and no Suspense or Activity boundary shown or hidden. A component that only draws to a canvas or runs an effect counts here. Equals the sum over areas plus other; never above renders." },
+    mounts: { ...renderCount, description: "Components that ran for the first time." },
+    walk_ms: { ...ms, description: "Time the counting took." },
+    stopped: bool("Counting stopped itself for the rest of the page session: it passed its time budget (1% of visible time), or failed. The event covers the time up to the stop and is the last one counted in that session."),
+    areas: {
+      type: "array",
+      maxItems: 20,
+      uniqueItems: true,
+      items: strict({
+        area: { ...str(128, ID), description: "The data-testid (testID in React Native) of the component's own first element, else of the nearest element above it, when it passed the test ID filter." },
+        renders: renderCount,
+        unneeded: renderCount,
+      }),
+      description: "Parts of the screen, most unneeded first. Names are unique.",
+    },
+    other: { ...strict({ renders: renderCount, unneeded: renderCount }), description: "Rerenders with no recorded test ID, and those of areas past the first 20." },
+  }),
+  description:
+    "Added in 1.7.0. How often each part of a React screen rerendered on one route in one window (a minute or more of visible time, or up to the page being hidden). Sent only with the renders option, and only when something was counted; waits up to 5 minutes for another event to travel with. Counts are cut at 1000000000. Always attribution \"unknown\" with a null interaction_id.",
+};
 const POSITIONS = ["static", "relative", "absolute", "fixed", "sticky"];
 const ElementRef = strict(
   {
@@ -289,6 +319,7 @@ const batch = {
         { $ref: "#/$defs/TransitionSettledEvent" },
         { $ref: "#/$defs/FindingEvent" },
         { $ref: "#/$defs/PerfSummaryEvent" },
+        { $ref: "#/$defs/PerfRendersEvent" },
       ],
     },
     LegacyEvent: envelope({ type: "string", enum: legacyTypes }, "#/$defs/LegacyData", anyAttribution),
@@ -298,6 +329,7 @@ const batch = {
     TransitionSettledEvent: envelope({ const: "ui.transition.settled" }, "#/$defs/TransitionSettledData", { const: "inferred" }),
     FindingEvent: envelope({ const: "ui.finding" }, "#/$defs/FindingData", { type: "string", enum: ["inferred", "unknown"] }),
     PerfSummaryEvent: envelope({ const: "perf.summary" }, "#/$defs/PerfSummaryData", { const: "unknown" }),
+    PerfRendersEvent: envelope({ const: "perf.renders" }, "#/$defs/PerfRendersData", { const: "unknown" }),
     LegacyData,
     SnapshotData,
     ClickSettledData: ClickData,
@@ -305,6 +337,7 @@ const batch = {
     TransitionSettledData: TransitionData,
     FindingData,
     PerfSummaryData: PerfData,
+    PerfRendersData: RendersData,
     ElementRef,
   },
 };

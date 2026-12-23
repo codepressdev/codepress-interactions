@@ -109,6 +109,14 @@ export interface InteractionOptions {
    * characters; call it from the hook to extend it.
    */
   testId?: (value: string, element: Element) => string | null;
+  /**
+   * Count how often each part of a React screen rerenders, and how many of
+   * those rerenders changed nothing on screen, and send the counts as
+   * `perf.renders` (1.7.0). `surface` says where the screen is shown. Needs
+   * `@codepress/interactions-browser/renders-boot` imported before react-dom.
+   * Default: off.
+   */
+  renders?: { surface: RenderSurface };
 }
 
 export interface Diagnostics {
@@ -144,6 +152,14 @@ export interface InteractionHandle {
   runAction<T>(name: string, callback: (context: ActionContext) => T): T;
   /** Takes a snapshot now (trigger `manual`). Resolves null when skipped. */
   snapshot(): Promise<SnapshotSummary | null>;
+  /**
+   * Sends render counts taken outside this page, for example by a native shell
+   * around it (1.7.0): one finished window, as `RenderCounter.take()` returns
+   * it. Hand over at most one per route a minute. Names go through the `testId`
+   * filter with the observed root as the element. Does nothing unless the
+   * `renders` option is on.
+   */
+  recordRenders(counts: PerfRendersData): void;
 }
 
 export type SignalName =
@@ -168,7 +184,8 @@ export type EventType =
   | "ui.hover.settled"
   | "ui.transition.settled"
   | "ui.finding"
-  | "perf.summary";
+  | "perf.summary"
+  | "perf.renders";
 
 export type LegacyData = Partial<{
   phase: string;
@@ -364,6 +381,43 @@ export interface PerfSummaryData {
   focus_silent?: number;
 }
 
+/** Where a counted React screen is shown (1.7.0). */
+export type RenderSurface = "web" | "desktop" | "phone_web" | "phone_shell";
+
+/** Rerenders of one part of a screen, named by a test ID (1.7.0). */
+export interface RenderArea {
+  area: string;
+  renders: number;
+  unneeded: number;
+}
+
+/**
+ * React rerenders on one route in one window of at least a minute, or up to the
+ * page being hidden (1.7.0). `renders` and `unneeded` equal the sum of `areas`
+ * and `other`.
+ */
+export interface PerfRendersData {
+  /** Visible time on the route in the window, while counting. */
+  window_ms: number;
+  surface: RenderSurface;
+  route_template: string | null;
+  commits: number;
+  /** Components that ran again. */
+  renders: number;
+  /** Of those, the ones beneath which nothing changed on screen. */
+  unneeded: number;
+  /** Components that ran for the first time. */
+  mounts: number;
+  /** Time the counting itself took. */
+  walk_ms: number;
+  /** Counting stopped for the page session: over its time budget, or after an error. */
+  stopped: boolean;
+  /** At most 20, most unneeded first. */
+  areas: RenderArea[];
+  /** Rerenders with no recorded test ID at or above them, and those past the 20 areas. */
+  other: { renders: number; unneeded: number };
+}
+
 export interface EvidenceEvent {
   event_id: string;
   schema_version: 2;
@@ -382,6 +436,7 @@ export interface EvidenceEvent {
     | HoverSettledData
     | TransitionSettledData
     | PerfSummaryData
+    | PerfRendersData
     | FindingData;
 }
 
