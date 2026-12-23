@@ -312,6 +312,86 @@ findings.map(formatFinding);
 
 Layout shifts, event timing (40 ms and slower), long tasks, image load errors and uncaught errors/unhandled rejections are counted and sent as `perf.summary` events, with the hovers and keyboard focuses that changed nothing (`hovers_silent`, `focus_silent`, since 1.2.0, absent when zero, so always absent with `hovers: false`). Since 1.2.0 a summary also carries `contrast_unknown`, absent when zero: how many text elements on the new screens snapshotted in its window had a contrast that could not be measured. Each API is feature-detected: a signal the browser does not support is `null` and listed in `unavailable`, never reported as zero. Error messages, stacks, file names and image URLs are not read.
 
+## React rerenders
+
+Since 1.7.0 the SDK can count how often each part of a React screen rerenders, in production builds, and how many of those rerenders changed nothing on screen. It is off by default and needs React 19.
+
+**1. Import the boot module before react-dom.** React looks for a DevTools hook once, as react-dom loads, and calls it after every commit. Make this the first import of your entry file:
+
+```ts
+import "@codepress/interactions-browser/renders-boot";
+import { createRoot } from "react-dom/client";
+```
+
+It is under 400 bytes minified and gzipped, and does nothing on its own. If React DevTools or react-refresh installed the hook already, it joins theirs and both keep working. React DevTools' browser extension always comes first. The standalone `react-devtools` script does not install over an existing hook, so load it before this module.
+
+**2. Turn the option on**, with where the screen is shown (`web`, `desktop`, `phone_web` for a page inside a phone app, `phone_shell` for a phone app's native screens):
+
+```ts
+initInteractions({ sink, renders: { surface: "web" } });
+```
+
+The counter's code is loaded only then, as its own chunk (the CommonJS build is one file and has it inside). Commits before that are not counted. The receiver must accept `perf.renders` first: one that validates batches against an older schema refuses the whole batch.
+
+The counts come as [`perf.renders`](https://github.com/quantfive/codepress-interactions/blob/main/protocol) events:
+
+```json
+{
+  "window_ms": 60000,
+  "surface": "web",
+  "route_template": "/orders/:id",
+  "commits": 412,
+  "renders": 5120,
+  "unneeded": 3900,
+  "mounts": 230,
+  "walk_ms": 41.2,
+  "stopped": false,
+  "areas": [{ "area": "composer", "renders": 5000, "unneeded": 3860 }],
+  "other": { "renders": 120, "unneeded": 40 }
+}
+```
+
+- **`renders`** are function, class, `memo` and `forwardRef` components that ran again. A component's first run is in `mounts`.
+- **`unneeded`** are the renders beneath which nothing changed on screen: no element or text was added, removed or moved, no text changed, no element's props changed, and no `Suspense` or `Activity` boundary was shown or hidden. Props are compared by value: a new but equal `style` object, a new event handler or a new `ref` is not a change.
+- **`areas`** name the parts of the screen, most unneeded first, at most 20. Component names are minified in production, so a render is named by a `data-testid`: the one on the component's own first element, else the nearest one above it. IDs go through the [test ID filter](#test-ids-and-privacy), and one that is dropped is treated as if the element had none, so rows with record IDs count toward the list around them. Renders with no recorded ID at or above them, and those past the first 20 areas, are in `other`. `renders` and `unneeded` are always the sum of `areas` and `other`.
+- **`window_ms`** is visible time only. Nothing is counted while the page is hidden.
+
+One event is made per route and window. A window ends after 60 seconds of visible time, at the next flush, or when the page is hidden. The event then joins the next batch that is going out. With nothing else to send, it waits until the page is hidden, the app calls `flush()`, or five minutes have passed, so it does not wake a phone's radio on its own. `flush()` never cuts an open window short.
+
+All React roots on the page are counted, also outside `root` and inside `ignoreSelector`, which is often where text streams in. Only test IDs and numbers leave the page. Inside `data-interactions-exclude` and outside `root`, renders are counted but no ID is read as a name.
+
+### What it cannot see
+
+- **Renders React throws away.** When React calls a component and discards the result without a commit, for example after a state update that turns out to be equal or in a transition that is interrupted, there is nothing to count. The real number of calls can be higher.
+- **Work that is not in React's tree.** A component that only draws to a `<canvas>`, or only runs an effect, is reported as unneeded: nothing beneath it changed. Look at what an area does before you treat its renders as waste.
+
+### Limits
+
+Counting keeps its own time. When it passes 1% of the visible time (with 100 ms allowed in the first 10 seconds), it stops for the rest of the page session: one last event has `stopped: true` and covers the time up to the stop. An error in the counter stops it the same way and never reaches React or the page. One commit is walked up to 20,000 React nodes; the rest of a larger commit is not counted, and nothing above it is called unneeded. Without the boot module, or if a future React drops the hook, there are no counts and no error.
+
+On an Apple M4 Max, counting adds about 0.18 ms in Chromium and 0.13 ms in WebKit to an update that rerenders 3,000 components without changing anything (React itself takes about 0.6 ms for it), and under 0.001 ms to an update of one component in the same tree. Measure it with `node scripts/overhead.mjs --renders-only --engines chromium,webkit`.
+
+### React Native and counts from outside the page
+
+`@codepress/interactions-browser/renders` is the counter on its own. It never touches the DOM and reads `testID` as well as `data-testid`. Import the boot module before the renderer, then:
+
+```ts
+import { createRenderCounter } from "@codepress/interactions-browser/renders";
+
+const counter = createRenderCounter({ surface: "phone_shell", route: "/inbox" }); // null without the boot module
+counter?.setRoute("/inbox/:id"); // on navigation
+counter?.setVisible(false); // when the app goes to the background
+const finished = counter?.take(); // ends the window: perf.renders data, one per route
+```
+
+`take()` returns plain data. Send it yourself, or, when a native app wraps a page that runs the SDK, pass it to that page and hand each item over there, at most one per route a minute:
+
+```ts
+interactions.recordRenders(data);
+```
+
+It is checked again before it is sent: names go through the page's `testId` filter (with the observed root as the element), and values outside the protocol's limits are cut to fit. It does nothing unless `renders` is on.
+
 ## Sinks
 
 `sink: { sendBatch, sendSnapshot }` replaces `endpoint`; `projectKey` is then not needed. Each method may return (or resolve) `"accepted"` (the default), `"retry"`, `"rejected"` or `"denied"` (stops capture and clears pending evidence, like HTTP 401/403). A sink that throws, rejects or never settles cannot affect the page: calls are isolated, timed out after `requestTimeoutMs` and retried within the usual bounds. `createMemorySink()` keeps everything in memory for tests:
@@ -373,6 +453,7 @@ const sink: InteractionSink = {
 | `ignoreSelector` | none | Extra subtrees recorded as one `ignored` box. |
 | `findings` | `true` | Run the UI checks and send `ui.finding` events. |
 | `detect` | defaults above | UI check thresholds. |
+| `renders` | off | `{ surface }`: count React rerenders and send `perf.renders` (1.7.0). Needs `renders-boot` imported before react-dom; see [React rerenders](#react-rerenders). |
 | `theme` | `prefers-color-scheme` | `() => "light" \| "dark" \| "unknown"`: the theme actually showing, for apps with their own toggle. Read at every snapshot; any other value, or a throw, is recorded as `unknown`. |
 
 The transport options above (`maxQueueEvents`, `flushIntervalMs`, …) keep their v1 defaults.

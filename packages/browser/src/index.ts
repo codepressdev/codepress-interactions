@@ -12,7 +12,10 @@ export type {
   HoverSettledData,
   InteractionHandle,
   InteractionOptions,
+  PerfRendersData,
   PerfSummaryData,
+  RenderArea,
+  RenderSurface,
   SignalName,
   SnapshotEventData,
   SnapshotTrigger,
@@ -47,6 +50,7 @@ function noop(): InteractionHandle {
     flush: async () => {},
     shutdown() {},
     snapshot: async () => null,
+    recordRenders() {},
     getDiagnostics: () => ({
       enabled: false,
       queuedEvents: 0,

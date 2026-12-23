@@ -1,7 +1,7 @@
 {
   "batch_id": "00000000-0000-4000-8000-000000000001",
   "schema_version": 2,
-  "sdk_version": "1.6.0",
+  "sdk_version": "1.7.0",
   "release": "shop-web@1.8.0",
   "events": [
     {
@@ -16,7 +16,7 @@
       "type": "ui.snapshot",
       "attribution": "unknown",
       "data": {
-        "sha256": "bbda98121b67bae35dd92ddef4363a68d44c3175f72beaa72f7d174ed15d23eb",
+        "sha256": "6f3c165ea663b632428f0443ac4a8b5684f76c59cb2478b4507fe3084fdd70f0",
         "trigger": "manual",
         "route_template": "/checkout/:id",
         "viewport_width": 800,
@@ -25,9 +25,9 @@
         "truncated": false,
         "torn": false,
         "bytes": 2583,
-        "walk_ms": 5.7,
+        "walk_ms": 4.8,
         "slices": 1,
-        "max_slice_ms": 5.7,
+        "max_slice_ms": 4.8,
         "theme": "light"
       }
     },
@@ -43,13 +43,13 @@
       "type": "perf.summary",
       "attribution": "unknown",
       "data": {
-        "window_ms": 76.8,
+        "window_ms": 96.8,
         "layout_shift_score": 0,
         "layout_shift_count": 0,
         "long_task_count": 0,
         "long_task_ms": 0,
-        "event_timing_count": 6,
-        "event_timing_max_ms": 48,
+        "event_timing_count": 0,
+        "event_timing_max_ms": 0,
         "image_error_count": 0,
         "uncaught_error_count": 0,
         "unavailable": []
@@ -101,7 +101,7 @@
       "data": {
         "outcome": "completed",
         "phase": "http_200",
-        "duration_ms": 10.2,
+        "duration_ms": 8.5,
         "trace_id": "4bf92f3577b34da6",
         "request_label": "cart.post"
       }
@@ -118,7 +118,7 @@
       "type": "perf.summary",
       "attribution": "unknown",
       "data": {
-        "window_ms": 91.5,
+        "window_ms": 50.2,
         "layout_shift_score": 0,
         "layout_shift_count": 0,
         "long_task_count": 0,
@@ -146,8 +146,8 @@
         "action": "click",
         "control_id": "checkout-save",
         "route_template": "/checkout/:id",
-        "first_feedback_ms": 13.2,
-        "settle_ms": 13.2,
+        "first_feedback_ms": 9.4,
+        "settle_ms": 9.4,
         "mutation_count": 1,
         "request_count": 1,
         "request_failed_count": 0,
@@ -165,8 +165,8 @@
         "overlapped": false,
         "incomplete": false,
         "end_reason": "settled",
-        "before_sha256": "bbda98121b67bae35dd92ddef4363a68d44c3175f72beaa72f7d174ed15d23eb",
-        "after_sha256": "dc4b6181afaf934afe23f218a698e9b1a7a532eea1c6138bb5a22db3f7f2f410",
+        "before_sha256": "6f3c165ea663b632428f0443ac4a8b5684f76c59cb2478b4507fe3084fdd70f0",
+        "after_sha256": "14248b0322f1a810bfc90952ca249204d463eabd86bebafdd1ba3fbb67028870",
         "state_changes": 0,
         "clicked_state_changed": false,
         "state_reverted": false,
@@ -193,7 +193,7 @@
       "type": "ui.snapshot",
       "attribution": "unknown",
       "data": {
-        "sha256": "94cc5691f710db5a5fae792c5a49528dbab5718251af04288248cf7c5731c0c0",
+        "sha256": "33ed4a231910d520599b1efc1de39fea3ac70915a1f0e6d6b2442529caf766da",
         "trigger": "hover",
         "route_template": "/checkout/:id",
         "viewport_width": 800,
@@ -202,9 +202,9 @@
         "truncated": false,
         "torn": false,
         "bytes": 2657,
-        "walk_ms": 3,
+        "walk_ms": 0.4,
         "slices": 1,
-        "max_slice_ms": 3,
+        "max_slice_ms": 0.4,
         "theme": "light"
       }
     },
@@ -223,8 +223,8 @@
         "kind": "pointer",
         "control_id": "checkout-pay",
         "route_template": "/checkout/:id",
-        "dwell_ms": 150.3,
-        "settle_ms": 0.7,
+        "dwell_ms": 152.2,
+        "settle_ms": 0.4,
         "transition_started": false,
         "animation_started": false,
         "nodes_added": true,
@@ -232,7 +232,7 @@
         "expanded_changed": false,
         "class_changed": false,
         "style_changed": false,
-        "snapshot_sha256": "94cc5691f710db5a5fae792c5a49528dbab5718251af04288248cf7c5731c0c0",
+        "snapshot_sha256": "33ed4a231910d520599b1efc1de39fea3ac70915a1f0e6d6b2442529caf766da",
         "has_hover_handler": null
       }
     },
@@ -248,7 +248,7 @@
       "type": "perf.summary",
       "attribution": "unknown",
       "data": {
-        "window_ms": 1201.6,
+        "window_ms": 1150.9,
         "layout_shift_score": 0,
         "layout_shift_count": 0,
         "long_task_count": 0,
@@ -289,9 +289,9 @@
         "dirty_dropped": 0,
         "route_fell_back": false,
         "active_occluded": false,
-        "before_snapshot_hash": "94cc5691f710db5a5fae792c5a49528dbab5718251af04288248cf7c5731c0c0",
-        "after_snapshot_hash": "bc1f2f7bec87e257f36934a0b044df3356fcc155146ca9e94896277978250414",
-        "elapsed_ms": 1392.7
+        "before_snapshot_hash": "33ed4a231910d520599b1efc1de39fea3ac70915a1f0e6d6b2442529caf766da",
+        "after_snapshot_hash": "3054dac9227fb2a25d626f276676da1a5293a0f5e72dccfd6b1d694f1e8703c5",
+        "elapsed_ms": 1304.8
       }
     },
     {
@@ -306,7 +306,7 @@
       "type": "perf.summary",
       "attribution": "unknown",
       "data": {
-        "window_ms": 969.2,
+        "window_ms": 891.7,
         "layout_shift_score": 0,
         "layout_shift_count": 0,
         "long_task_count": 0,
@@ -335,7 +335,7 @@
         "check_version": 1,
         "fingerprint": "2277b3c669e11ecf600885b4b162359c",
         "route_template": "/checkout/:id",
-        "snapshot_sha256": "bbda98121b67bae35dd92ddef4363a68d44c3175f72beaa72f7d174ed15d23eb",
+        "snapshot_sha256": "6f3c165ea663b632428f0443ac4a8b5684f76c59cb2478b4507fe3084fdd70f0",
         "viewport_width": 800,
         "viewport_height": 600,
         "subject": {
@@ -376,8 +376,8 @@
           "subject_blocked_controls": 1,
           "center_blocked": false,
           "subject_text_covered": true,
-          "subject_text_overlap_px": 23.55,
-          "subject_text_covered_ratio": 0.0307,
+          "subject_text_overlap_px": 23.4,
+          "subject_text_covered_ratio": 0.0305,
           "subject_content_covered": true,
           "other_text_overlap_px": 0,
           "paint_order_from_hit_test": true,
@@ -396,6 +396,45 @@
           "allow_marker_overridden": false,
           "subject_structural_id": false,
           "other_structural_id": false
+        }
+      }
+    },
+    {
+      "event_id": "00000000-0000-4000-8000-000000000014",
+      "schema_version": 2,
+      "interaction_id": null,
+      "operation_id": null,
+      "source": "browser",
+      "source_instance_id": "browser-golden",
+      "sequence": 14,
+      "occurred_at": "2026-11-01T12:00:00.650Z",
+      "type": "perf.renders",
+      "attribution": "unknown",
+      "data": {
+        "window_ms": 937.4,
+        "surface": "web",
+        "route_template": "/checkout/:id/:id",
+        "commits": 10,
+        "renders": 30,
+        "unneeded": 28,
+        "mounts": 0,
+        "walk_ms": 0.1,
+        "stopped": false,
+        "areas": [
+          {
+            "area": "cart-icon",
+            "renders": 20,
+            "unneeded": 19
+          },
+          {
+            "area": "cart-count",
+            "renders": 10,
+            "unneeded": 9
+          }
+        ],
+        "other": {
+          "renders": 0,
+          "unneeded": 0
         }
       }
     }

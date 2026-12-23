@@ -8,6 +8,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { events, openPage, output, validateBatch, validateSnapshot } from "./harness";
+import { counting, reactKit, script, setVisibility } from "./react-kit";
 
 const protocol = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../protocol");
 
@@ -27,11 +28,19 @@ test("regenerate golden fixtures", async ({ page }) => {
        <nav data-testid="steps"><a data-testid="step-checkout" href="/checkout/8f14e45f/" aria-current="step">Checkout</a></nav>
        <button data-testid="checkout-save" id="save">Save</button>
        <label style="display:block;margin-top:8px">Note <textarea data-testid="order-note"></textarea></label>
-       <div style="position:relative;width:32px;height:32px;margin-top:16px">
-         <div data-testid="cart-icon" style="width:32px;height:32px;background:#ccc"></div>
-         <span data-testid="cart-count" data-layout-allow-overlap="cart-icon" style="position:absolute;right:-6px;top:-6px;width:14px;height:14px;background:#c00"></span>
-       </div>
+       <div id="cart" style="position:relative;width:32px;height:32px;margin-top:16px"></div>
      </main>
+     ${script(reactKit())}
+     ${script(`
+       const { h, React, set, mount } = kit;
+       const Count = ({ full }) => h("span", { "data-testid": "cart-count", "data-layout-allow-overlap": "cart-icon", style: { position: "absolute", right: -6, top: -6, width: 14, height: 14, background: full ? "#900" : "#c00" } });
+       const Icon = () => h("div", { "data-testid": "cart-icon", style: { width: 32, height: 32, background: "#ccc" } });
+       const Cart = () => {
+         const [items, setItems] = React.useState(1);
+         set.items = setItems;
+         return h(React.Fragment, null, h(Icon), h(Count, { full: items > 9 }));
+       };
+       mount(h(Cart), document.getElementById("cart"));`)}
      <script>
        document.getElementById("save").addEventListener("click", async () => {
          await fetch("/api/cart", { method: "POST" });
@@ -64,8 +73,10 @@ test("regenerate golden fixtures", async ({ page }) => {
       release: "shop-web@1.8.0",
       routeSegments: ["checkout"],
       requestLabel: (url: URL, init?: RequestInit) => `cart.${(init?.method ?? "GET").toLowerCase()}`,
+      renders: { surface: "web" },
     });
   });
+  await expect.poll(() => counting(page)).toBe(1);
   // A note the user typed and has not sent: focused, populated and dirty in the snapshot's state table.
   await page.fill('[data-testid="order-note"]', "Leave at the door");
   await page.evaluate(() => (window as any).handle.snapshot());
@@ -83,6 +94,14 @@ test("regenerate golden fixtures", async ({ page }) => {
   await page.evaluate(() => history.pushState({}, "", "/checkout/8f14e45f/review"));
   await expect.poll(async () => events(await output(page)).some((e) => e.type === "ui.transition.settled")).toBe(true);
   const out = await output(page);
+  // The cart renders for every item, and shows a change once: perf.renders as the page is hidden.
+  await page.evaluate(() => {
+    const { flushSync, set } = (window as any).kit;
+    for (let items = 2; items < 12; items++) flushSync(() => set.items(items));
+  });
+  await setVisibility(page, "hidden");
+  const renders = events(await output(page)).find((e) => e.type === "perf.renders");
+  expect(renders?.data).toMatchObject({ commits: 10, renders: 30, unneeded: 28 });
   const golden = out.snapshots[0];
   const body = golden.body;
   expect(JSON.stringify(body)).toBe(golden.serialized);
@@ -109,7 +128,7 @@ test("regenerate golden fixtures", async ({ page }) => {
   );
   expect(finding?.data.subject.test_id).toBe("checkout-pay");
   expect(finding?.data.other.test_id).toBe("promo-banner");
-  const all = [...picked, finding].map((event, index) => ({
+  const all = [...picked, finding, renders].map((event, index) => ({
     ...event,
     event_id: uuid(index + 1),
     interaction_id: fixed(event.interaction_id),

@@ -38,11 +38,12 @@ To see it end to end, run [`examples/react-vite`](examples/react-vite): a small 
 - **Route templates**, never URLs: every path segment becomes `:id` unless you list it as a static word.
 - **Requests** to origins you allow: method, a status label, duration, success or error.
 - **Performance summaries**: layout shifts, long tasks, event timing, image and script errors.
+- **React rerenders**, when you turn it on: how often each part of a screen rerendered in production, and how many of those rerenders [changed nothing on screen](packages/browser/README.md#react-rerenders). Numbers and test IDs only.
 - **Findings** from the checks below.
 
 ## What is never captured
 
-Page text, input values, HTML, attribute values (other than roles and safe test IDs), screenshots, URLs, paths, queries, hashes, request or response bodies, headers, cookies, user identifiers, and anything inside a subtree marked `data-interactions-exclude`. Nothing is written to browser storage. The [schemas](protocol) bound every field, so a receiver can reject anything else. Details are in the [browser package README](packages/browser/README.md).
+Page text, input values, HTML, attribute values (other than roles and safe test IDs), screenshots, URLs, paths, queries, hashes, request or response bodies, headers, cookies, user identifiers, and anything inside a subtree marked `data-interactions-exclude` (rerenders there are counted when you turn that on, as numbers without a name). Nothing is written to browser storage. The [schemas](protocol) bound every field, so a receiver can reject anything else. Details are in the [browser package README](packages/browser/README.md).
 
 ## How the checks work
 

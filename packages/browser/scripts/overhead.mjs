@@ -5,10 +5,13 @@
 // Usage: node scripts/overhead.mjs [--runs 5] [--sizes 500,2000] [--throttles 1,4] [--snapshots-only]
 //   [--options '{"detect":{"checks":["overlap"]}}'] (SDK options for the snapshot runs)
 //   [--src ../other-checkout/packages/browser/src] (measure another checkout, e.g. before a change)
-import { chromium } from "@playwright/test";
+// Render counting only, in more than one engine:
+//   node scripts/overhead.mjs --renders-only [--engines chromium,webkit] [--runs 15]
+import { chromium, firefox, webkit } from "@playwright/test";
 import { buildSync } from "esbuild";
 import { execSync } from "node:child_process";
-import { cpus, release, totalmem } from "node:os";
+import { existsSync } from "node:fs";
+import { cpus, loadavg, release, totalmem } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -28,6 +31,8 @@ const SIZES = list("sizes", [500, 2000, 5000]);
 const THROTTLES = list("throttles", [1, 4]);
 const OPTIONS = JSON.parse(text("options", "{}"));
 const SNAPSHOTS_ONLY = process.argv.includes("--snapshots-only");
+const RENDERS_ONLY = process.argv.includes("--renders-only");
+const ENGINES = text("engines", "chromium").split(",");
 const ORIGIN = "https://app.test";
 
 const bundle = (entry, options) =>
@@ -97,6 +102,101 @@ const COUNTERS = `(() => {
   proto.observe = function (...args) { if (!live.has(this)) { live.add(this); t.observing++; } return observe.apply(this, args); };
   proto.disconnect = function () { if (live.has(this)) { live.delete(this); t.observing--; } return disconnect.call(this); };
 })();`;
+
+// 8. React updates with the boot module only and with the render counter
+// listening, in a production build: every one of 3,000 components rerendering
+// with nothing changed (the most walking for the least work React does), and one
+// leaf of the same tree changing. Each pair of batches alternates which goes
+// first. The counter's clock runs slow, so its time budget never stops it.
+const RENDER_APP = `
+import "./renders-boot";
+import * as React from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { createRenderCounter } from "./renders";
+const h = React.createElement, set = {};
+const Leaf = ({ i }) => h("span", { className: "c" }, i);
+const Cell = ({ i }) => h("div", { "data-testid": "cell" }, h(Leaf, { i }), h(Leaf, { i: i + 1 }));
+const Tick = () => { const [n, setN] = React.useState(0); set.leaf = setN; return h("i", null, n); };
+const Big = () => { set.all = React.useState(0)[1]; return h("section", { "data-testid": "big" }, h(Tick), Array.from({ length: 1000 }, (_, i) => h(Cell, { key: i, i }))); };
+flushSync(() => createRoot(document.body.appendChild(document.createElement("div"))).render(h(Big)));
+let n = 0;
+const batch = (which, updates, counted) => {
+  const counter = counted ? createRenderCounter({ surface: "web", now: () => performance.now() / 1000 }) : null;
+  const started = performance.now();
+  for (let i = 0; i < updates; i++) flushSync(() => set[which](++n));
+  const ms = (performance.now() - started) / updates;
+  if (!counter) return { ms };
+  if (!counter.counting) throw new Error("the counter stopped itself");
+  const [data] = counter.take();
+  counter.stop();
+  return { ms, renders: data.renders / updates, unneeded: data.unneeded / updates };
+};
+window.bench = (which, updates, runs) => {
+  const off = [], on = [];
+  let counts;
+  for (const counted of [false, true]) batch(which, updates, counted); // warm up
+  for (let run = 0; run < runs; run++)
+    for (const counted of run % 2 ? [true, false] : [false, true]) {
+      const result = batch(which, updates, counted);
+      (counted ? on : off).push(result.ms);
+      if (counted) counts = { renders: result.renders, unneeded: result.unneeded };
+    }
+  return { off, on, ...counts };
+};`;
+const RENDER_CASES = { all: { what: "3,000 components rerender", updates: 40 }, leaf: { what: "One leaf changes", updates: 1500 } };
+async function renderRuns() {
+  const app = buildSync({
+    stdin: { contents: RENDER_APP, resolveDir: SRC, loader: "js" },
+    bundle: true, format: "iife", target: "es2022", minify: true, write: false,
+    define: { "process.env.NODE_ENV": '"production"' },
+  }).outputFiles[0].text;
+  const sizeOf = (entry) => {
+    const code = bundle(entry, { format: "esm", minify: true });
+    return { min: code.byteLength, gzip: gzipSync(code).byteLength };
+  };
+  const out = { sizes: { boot: sizeOf("renders-boot.ts"), counter: sizeOf("render-events.ts") }, engines: {} };
+  for (const engine of ENGINES) {
+    const browser = await { chromium, firefox, webkit }[engine].launch();
+    const page = await browser.newPage();
+    await page.route(`${ORIGIN}/**`, (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" },
+        body: "<!doctype html><body></body>",
+      }),
+    );
+    await page.goto(`${ORIGIN}/`);
+    await page.addScriptTag({ content: app });
+    const cases = {};
+    for (const [which, { updates }] of Object.entries(RENDER_CASES)) {
+      const { off, on, renders, unneeded } = await page.evaluate(([which, updates, runs]) => window.bench(which, updates, runs), [which, updates, RUNS]);
+      cases[which] = {
+        offMs: median(off), onMs: median(on), addedMs: median(on.map((ms, i) => ms - off[i])), offP95Ms: pct(off, 0.95), onP95Ms: pct(on, 0.95), renders, unneeded,
+      };
+    }
+    out.engines[`${engine} ${browser.version()}`] = cases;
+    await browser.close();
+  }
+  return out;
+}
+function renderReport({ sizes, engines }) {
+  const lines = [`Boot module ${sizes.boot.min} bytes min / ${sizes.boot.gzip} gzip, in the app's first bundle. Counter, loaded only with the option on: ${kb(sizes.counter.min)} / ${kb(sizes.counter.gzip)} with everything it imports.`, ""];
+  lines.push("| Engine | Update | Counted per update (renders / unneeded) | Boot module only (median / p95) | Counting (median / p95) | Added (median of pairs) |");
+  lines.push("| --- | --- | --- | --- | --- | --- |");
+  for (const [engine, cases] of Object.entries(engines))
+    for (const [which, c] of Object.entries(cases))
+      lines.push(`| ${engine} | ${RENDER_CASES[which].what} | ${c.renders} / ${c.unneeded} | ${r(c.offMs, 4)} / ${r(c.offP95Ms, 4)} ms | ${r(c.onMs, 4)} / ${r(c.onP95Ms, 4)} ms | ${r(c.addedMs, 4)} ms |`);
+  return lines.join("\n");
+}
+if (RENDERS_ONLY) {
+  const machine = `${cpus()[0]?.model}, ${cpus().length} cores, ${process.platform} ${release()}; Node ${process.version}; load average ${loadavg().map((x) => r(x, 1)).join(" ")}; headless; ${RUNS} runs`;
+  const runs = await renderRuns();
+  // Written before leaving: process.exit would cut a piped console.log short.
+  const report = `## Render counting (${machine})\n\n${renderReport(runs)}\n\n\`\`\`json\n${JSON.stringify(runs, null, 2)}\n\`\`\`\n`;
+  await new Promise((done) => process.stdout.write(report, done));
+  process.exit(0);
+}
 
 let browser;
 async function openPage(body, { throttle, sdk = true, options = {}, initScript } = {}) {
@@ -297,6 +397,8 @@ for (const throttle of THROTTLES) {
   console.error(`clicks/idle/spinners ${throttle}x`, results.clicks, results.idle, results.spinners);
 }
 await browser.close();
+// A checkout from before the counter has nothing to measure.
+if (!SNAPSHOTS_ONLY && existsSync(src("renders.ts"))) results.renders = await renderRuns();
 
 const out = [];
 out.push(`## Overhead (${machine.cpu}, ${machine.cores} cores, ${machine.os}; Chromium ${machine.chromium} headless; Node ${machine.node}; median of ${RUNS} runs)`, "");
@@ -320,5 +422,6 @@ for (const throttle of THROTTLES) {
   const [s0, s1] = [results.spinners[`${throttle}x/none`], results.spinners[`${throttle}x/sdk`]];
   out.push(`| ${throttle}x | ${r(s0.busyMs, 1)} / ${r(s1.busyMs, 1)} ms | ${r(s1.longestTask, 1)} ms | ${r(s0.settledMs, 1)} / ${r(s1.settledMs, 1)} ms | ${s1.sent?.events} | ${s1.sent?.findings} (${(s1.sent?.checks ?? []).join(", ")}) |`);
 }
+if (results.renders) out.push("", "### Render counting", "", renderReport(results.renders));
 console.log(out.join("\n"));
 console.log("\n```json\n" + JSON.stringify(results, null, 2) + "\n```");

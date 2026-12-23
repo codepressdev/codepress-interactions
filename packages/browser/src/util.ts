@@ -1,4 +1,9 @@
-export const VERSION = "1.6.1";
+import type { RenderSurface } from "./types";
+
+export const VERSION = "1.7.0";
+
+/** Where a counted React screen can be shown: the `renders` option's `surface`. */
+export const RENDER_SURFACES: readonly RenderSurface[] = ["web", "desktop", "phone_web", "phone_shell"];
 
 export const numberOption = (
   value: number | undefined,
@@ -33,10 +38,8 @@ export function defaultTestIdFilter(value: string, _element?: Element): string |
   return value;
 }
 
-/** Reads one ID attribute through the filter. A throw or a non-string result drops it. */
-function filteredId(element: Element, name: string, filter: TestIdFilter): string | undefined {
-  const value = element.getAttribute(name);
-  if (!value) return undefined;
+/** Passes one ID through the filter, then the identifier shape check. A throw or a non-string result drops it. */
+export function filterTestId(value: string, element: Element, filter: TestIdFilter): string | undefined {
   let kept: unknown;
   try {
     kept = filter(value, element);
@@ -47,6 +50,11 @@ function filteredId(element: Element, name: string, filter: TestIdFilter): strin
     return undefined;
   }
   return typeof kept === "string" ? safeIdentifier(kept) : undefined;
+}
+
+function filteredId(element: Element, name: string, filter: TestIdFilter): string | undefined {
+  const value = element.getAttribute(name);
+  return value ? filterTestId(value, element, filter) : undefined;
 }
 
 /**

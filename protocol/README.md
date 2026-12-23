@@ -4,7 +4,7 @@ What the browser SDK sends, as JSON Schema (draft 2020-12) with a real sample of
 
 | File | What it is |
 | --- | --- |
-| [`v2-batch.schema.json`](v2-batch.schema.json), [`v2-batch.json`](v2-batch.json) | An event batch: clicks, click, hover and focus follow-through, snapshots taken, findings, performance summaries, requests. |
+| [`v2-batch.schema.json`](v2-batch.schema.json), [`v2-batch.json`](v2-batch.json) | An event batch: clicks, click, hover and focus follow-through, snapshots taken, findings, performance summaries, React rerender counts, requests. |
 | [`v2-snapshot.schema.json`](v2-snapshot.schema.json), [`v2-snapshot.json`](v2-snapshot.json) | One screen as element boxes (a snapshot body). |
 | [`v1-batch.schema.json`](v1-batch.schema.json), [`v1-batch.json`](v1-batch.json) | The v1 batch, still sent by the Python SDK. |
 | [`generate-v2.mjs`](generate-v2.mjs) | Source of the v2 schemas. Edit this, then run `node protocol/generate-v2.mjs protocol`. Never edit the generated `.schema.json` files by hand. |
@@ -26,6 +26,7 @@ Every event has the same envelope: `event_id`, `interaction_id` (the click or ac
 | `ui.snapshot` | A snapshot was taken: its `sha256`, trigger (`route`, `click`, `resize`, `visible`, `manual`, since 1.2.0 `hover` and `focus`, and since 1.6.0 `visual_viewport`), route template, viewport, theme, element count, size, and walk timing. The body itself travels separately. |
 | `ui.finding` | A check matched (see below). |
 | `perf.summary` | Layout shifts, event timing, long tasks, image and script errors since the last summary, and (since 1.2.0) `hovers_silent` and `focus_silent`, the hovers and keyboard focuses that changed nothing, and `contrast_unknown`, text on new screens whose contrast could not be measured (each absent when zero). A signal the browser does not support is `null` and listed in `unavailable`, never `0`. |
+| `perf.renders` | Added in 1.7.0, sent only with the `renders` option. React rerenders on one route in one window: `window_ms` (visible time that was counted), `surface` (`web`, `desktop`, `phone_web`, `phone_shell`), `route_template`, `commits`, `renders` (components that ran again), `unneeded` (those beneath which nothing changed on screen), `mounts`, `walk_ms` (what counting took), `stopped` (the counter stopped itself; this is its last event in the page session), up to 20 `areas` named by test ID with their `renders` and `unneeded`, most unneeded first, and `other` for the rest. Every field is required. `renders` and `unneeded` equal the sum of `areas` and `other`, and counts go up to 1,000,000,000. Attribution `unknown` with a `null` `interaction_id`. |
 | `ui.state.changed`, `request.started`, `request.completed`, `capture.*`, `operation.*` | The v1 events, unchanged. |
 
 ## Snapshot bodies

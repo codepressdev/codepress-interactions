@@ -68,6 +68,9 @@
         },
         {
           "$ref": "#/$defs/PerfSummaryEvent"
+        },
+        {
+          "$ref": "#/$defs/PerfRendersEvent"
         }
       ]
     },
@@ -711,6 +714,95 @@
         },
         "data": {
           "$ref": "#/$defs/PerfSummaryData"
+        }
+      }
+    },
+    "PerfRendersEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_id",
+        "schema_version",
+        "source",
+        "source_instance_id",
+        "sequence",
+        "occurred_at",
+        "type",
+        "attribution",
+        "data"
+      ],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "schema_version": {
+          "const": 2
+        },
+        "interaction_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operation_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "browser",
+            "server",
+            "worker"
+          ]
+        },
+        "source_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854776000
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "elapsed_ms": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "perf.renders"
+        },
+        "attribution": {
+          "const": "unknown"
+        },
+        "data": {
+          "$ref": "#/$defs/PerfRendersData"
         }
       }
     },
@@ -1954,6 +2046,142 @@
         }
       },
       "description": "Performance signal totals since the previous summary. A signal the browser does not support is null and listed in unavailable, never reported as zero."
+    },
+    "PerfRendersData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window_ms",
+        "surface",
+        "route_template",
+        "commits",
+        "renders",
+        "unneeded",
+        "mounts",
+        "walk_ms",
+        "stopped",
+        "areas",
+        "other"
+      ],
+      "properties": {
+        "window_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Visible time on this route in the window, while counting. Time the page was hidden is left out, and nothing is counted then."
+        },
+        "surface": {
+          "type": "string",
+          "enum": [
+            "web",
+            "desktop",
+            "phone_web",
+            "phone_shell"
+          ],
+          "description": "Where the screen was shown, as the app says: web (a browser), desktop (a desktop app), phone_web (a page inside a phone app) or phone_shell (a phone app's native screens)."
+        },
+        "route_template": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 256,
+              "pattern": "^/[A-Za-z0-9_\\-./:{}\\[\\]*()+@~]{0,255}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "commits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "description": "React commits."
+        },
+        "renders": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "description": "Function, class, memo and forwardRef components that ran again. Equals the sum over areas plus other. A component React called and then discarded without a commit is not seen."
+        },
+        "unneeded": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "description": "Of renders, those beneath which nothing changed on screen: nothing added, removed or moved, no text or element property changed (compared by value, functions ignored), and no Suspense or Activity boundary shown or hidden. A component that only draws to a canvas or runs an effect counts here. Equals the sum over areas plus other; never above renders."
+        },
+        "mounts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000000,
+          "description": "Components that ran for the first time."
+        },
+        "walk_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000,
+          "description": "Time the counting took."
+        },
+        "stopped": {
+          "type": "boolean",
+          "description": "Counting stopped itself for the rest of the page session: it passed its time budget (1% of visible time), or failed. The event covers the time up to the stop and is the last one counted in that session."
+        },
+        "areas": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "area",
+              "renders",
+              "unneeded"
+            ],
+            "properties": {
+              "area": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}$",
+                "description": "The data-testid (testID in React Native) of the component's own first element, else of the nearest element above it, when it passed the test ID filter."
+              },
+              "renders": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000000
+              },
+              "unneeded": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000000
+              }
+            }
+          },
+          "description": "Parts of the screen, most unneeded first. Names are unique."
+        },
+        "other": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "renders",
+            "unneeded"
+          ],
+          "properties": {
+            "renders": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000000
+            },
+            "unneeded": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000000
+            }
+          },
+          "description": "Rerenders with no recorded test ID, and those of areas past the first 20."
+        }
+      },
+      "description": "Added in 1.7.0. How often each part of a React screen rerendered on one route in one window (a minute or more of visible time, or up to the page being hidden). Sent only with the renders option, and only when something was counted; waits up to 5 minutes for another event to travel with. Counts are cut at 1000000000. Always attribution \"unknown\" with a null interaction_id."
     },
     "ElementRef": {
       "type": "object",
